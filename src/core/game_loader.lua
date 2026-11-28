@@ -96,6 +96,8 @@ local function loadWorld(updateProgress)
     addPreload("renderer", "Preparing frontier ship art...", 0, require('src.rendering.ships.frontier_boss_art').preload)
     addPreload("renderer", "Preparing tactical ships...", 0.5, require('src.rendering.ships.tactical_pixel_art').preload)
 
+    addPreload("renderer", "Preparing merchant ship...", .95, require('src.rendering.ships.merchant_art').preload)
+
     -- The player starts at a chunk boundary. Wait for its immediate neighbours.
     table.insert(loadSteps, coroutine.wrap(function()
         local ready = 0

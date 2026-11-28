@@ -20,7 +20,7 @@ end
 
 function UI.world(run,ship)
     local signal = run and ship and Merchant.signal(run,ship)
-    if signal and signal.discovered then Art.draw(signal.x,signal.y,1.5) end
+    if signal and signal.discovered then Art.draw(signal.x,signal.y,1.5,run.time) end
 end
 
 function UI.hud(run,ship,camera)
@@ -221,12 +221,12 @@ function UI:draw()
     end
     fill(0,0,W,58,{.035,.055,.065,.88})
     fill(0,65,506,337,{.035,.055,.065,.63})
-    Art.draw(32,27,.56)
+    Art.draw(90,39,.22)
     g.setColor(Menu.paper)
     g.setFont(titleFont)
-    Glitch.print(self.titleSignal,'Mercante itinerante',69,7)
+    Glitch.print(self.titleSignal,'Mercante itinerante',112,7)
     g.setFont(bodyFont)
-    text(('Fase %02d'):format(v.phase),70,36,muted)
+    text(('Fase %02d'):format(v.phase),113,36,muted)
     text(('%d créditos'):format(v.credits),631,20,Menu.focus,1.12)
     button(753,13,57,'Salir','close',true)
     fill(5,58,806,1,Menu.steel)
