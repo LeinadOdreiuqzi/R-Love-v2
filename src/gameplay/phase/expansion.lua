@@ -15,7 +15,7 @@ function PhaseSystem.update(dt, playerX, playerY)
             Merchant.advance(run, phase, ship.x, ship.y, PhaseSystem.getPhaseBounds(phase - 1),
                 PhaseSystem.getPhaseBounds(phase))
         end
-        Merchant.update(run, ship)
+        Merchant.update(run, ship, World.getCamera())
     end
     
     PhaseSystem.state.lastPlayerPosition.x = playerX

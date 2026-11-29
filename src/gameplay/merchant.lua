@@ -7,6 +7,7 @@ local Seed = require 'src.utils.seed_system'
 local Items = require 'src.item_systems.item_system'
 
 local Merchant = {}
+local brakingTime, travelX, travelY = 1.8, 156, 22
 local chances = {0, 1, .45, .45, .55, .55, .55, .65, .65, .65, 1}
 local equipment = {
     {'kinetic_assault_rifle', 'enhanced_thrusters'},
@@ -104,26 +105,54 @@ function Merchant.advance(run, phase, x, y, previous, bounds)
     end
 end
 
-function Merchant.update(run, ship)
+-- The saved visit coordinates are the berth. The signal, hull and trade radius
+-- follow the same moving point until the ship reaches it.
+local function visitPose(visit, time)
+    local stoppedFor = visit.stopsAt and (time or 0) - visit.stopsAt
+    local braking = stoppedFor and math.max(0, math.min(1, -stoppedFor / brakingTime)) or 0
+    local offset = braking * braking
+    local turn = 134*offset*(1-braking)
+    return visit.x - travelX*offset, visit.y - travelY*offset + turn, braking, stoppedFor
+end
+
+local function arrivalInView(visit, camera)
+    if not camera then return true end
+    local view = camera:getFrustum()
+    -- Leave room on the approach side so the last part of the run-in is visible.
+    local left = view.rawLeft + math.min(travelX*.45, (view.rawRight-view.rawLeft)*.20)
+    local top = view.rawTop + math.min(travelY*.45, (view.rawBottom-view.rawTop)*.20)
+    return visit.x >= left and visit.x <= view.rawRight and visit.y >= top and visit.y <= view.rawBottom
+end
+
+function Merchant.update(run, ship, camera)
     local visit = run.merchant and run.merchant.visit
-    if visit and not visit.discovered and (ship.x-visit.x)^2 + (ship.y-visit.y)^2 <= 900^2 then
-        visit.discovered = true
+    if not visit then return end
+    if not visit.discovered then
+        if (ship.x-visit.x)^2 + (ship.y-visit.y)^2 > 900^2 then return end
+        visit.discovered, visit.awaitingSight = true, true
+    end
+    if visit.awaitingSight and arrivalInView(visit, camera) then
+        visit.awaitingSight = nil
+        visit.stopsAt = (run.time or 0) + brakingTime
     end
 end
 
 function Merchant.signal(run, ship)
     local v = run.merchant and run.merchant.visit
     if not v then return nil end
-    return {phase = v.phase, bearing = math.atan2(v.y-ship.y, v.x-ship.x), discovered = v.discovered,
-        x = v.discovered and v.x or nil, y = v.discovered and v.y or nil}
+    local x, y, braking, stoppedFor = visitPose(v, run.time)
+    return {phase = v.phase, bearing = math.atan2(y-ship.y, x-ship.x), discovered = v.discovered,
+        x = v.discovered and x or nil, y = v.discovered and y or nil,
+        visible = v.discovered and not v.awaitingSight, braking = braking, stoppedFor = stoppedFor}
 end
 
 local function contact(run, ship, phase)
     local v = run.merchant and run.merchant.visit
     if not v or (phase and phase ~= v.phase) then return nil, 'El mercante ha partido.' end
+    local x, y = visitPose(v, run.time)
     if run.defeat or not ship or ship.isInEVA or not ship.inventory or
-        (ship.x-v.x)^2 + (ship.y-v.y)^2 > 240^2 then return nil, 'Acércate con la nave.' end
-    v.discovered = true
+        (ship.x-x)^2 + (ship.y-y)^2 > 240^2 then return nil, 'Acércate con la nave.' end
+    if not v.discovered then v.discovered, v.awaitingSight = true, true end
     return v
 end
 
@@ -131,6 +160,7 @@ function Merchant.open(run, ship)
     local v, reason = contact(run, ship)
     if not v then return nil, reason end
     local view = copy(v)
+    view.x, view.y = visitPose(v, run.time)
     view.credits = run.resources.credits
     view.recordPrice = Items:getItem('survey_record').value
     view.learned = copy(run.schematics)

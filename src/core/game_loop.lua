@@ -239,9 +239,10 @@ function GameLoop.draw()
     end
 
     local run = World.get('runState')
-    MerchantUI.world(run, player)
+    local mineralLight, dust = MerchantUI.world(run, player, camera, true)
     -- 2. Dibujar entidad del jugador principal
-    if player then player:draw(SalvageSites.getInspection()) end
+    if player then player:draw(inspection, nil, mineralLight) end
+    if dust then MerchantUI.foreground(dust) end
     
     local playerX, playerY = 0, 0
     if player then

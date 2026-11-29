@@ -1,5 +1,6 @@
 -- Fixed oblique view of the merchant's tow, sampled once on its native pixel grid.
 local width, height = 256, 224
+local pocketX, pocketY = -52, 4
 local stone  = {0x111625, 0x192437, 0x21324b, 0x304567, 0x455d80, 0x73849a}
 local violet = {0x191626, 0x292237, 0x40304c, 0x654467, 0x906688, 0xc69bbc}
 local jade   = {0x102735, 0x153d48, 0x1a545d, 0x277879, 0x50a79b, 0xa1dbbd}
@@ -50,8 +51,8 @@ local function surface(x, y)
 
     -- Cut an oblique pocket into the left shoulder. Its fractured lip, inward
     -- slopes and blind floor all participate in the same relief and shadow pass.
-    local cy = v - 4
-    local cx = u + 52 + .42*cy
+    local cy = v - pocketY
+    local cx = u - pocketX + .42*cy
     local tooth = max(0, 7 - abs(cx-3)*.46)
     local nearLip = max(0, min(5, (cx+13)*.62, (8-cx)*.43))
     local lip = max(-.95*cx - .31*cy - 42, -.42*cx - .91*cy - 27,
@@ -81,10 +82,13 @@ local function bakeTowRock()
         end
     end
     local pixels = love.image.newImageData(width, height)
+    local exposed = love.image.newImageData(width, height)
+    local depthPixels = love.image.newImageData(width, height)
     pixels:mapPixel(function(x, y)
         local i = 1 + y*width + x
         local z = relief[i]
         if not z then return 0, 0, 0, 0 end
+        depthPixels:setPixel(x, y, max(0,min(1,z/80)), 0, 0, 1)
         local dx = ((relief[i+1] or z) - (relief[i-1] or z)) * .5
         local dy = ((relief[i+width] or z) - (relief[i-width] or z)) * .5
         local light = (.56 + .52*dx + .65*dy) / math.sqrt(1 + dx*dx + dy*dy)
@@ -92,13 +96,26 @@ local function bakeTowRock()
         local cover = max(0, (relief[i-3-4*width] or z) - z - 4,
             (relief[i-7-9*width] or z) - z - 9, (relief[i-12-15*width] or z) - z - 15)
         local level = math.floor(2.72 + 3.35*light + exposure[i] - min(1.5, cover*.19))
-        local hex = material[i][max(1, min(6, level))]
+        level = max(1, min(6, level))
+        local hex = material[i][level]
+        if material[i] == jade and level > 1 then
+            local lit = jade[min(6, level+2)]
+            exposed:setPixel(x, y, math.floor(lit/65536)/255, math.floor(lit/256)%256/255,
+                lit%256/255, min(1, (level-1)*.38))
+        end
         return math.floor(hex/65536)/255, math.floor(hex/256)%256/255, hex%256/255, 1
     end)
     local image = love.graphics.newImage(pixels)
     image:setFilter('nearest', 'nearest')
     pixels:release()
-    return image
+    local glint = love.graphics.newImage(exposed)
+    glint:setFilter('nearest', 'nearest')
+    exposed:release()
+    local depth = love.graphics.newImage(depthPixels,{linear=true})
+    depth:setFilter('nearest','nearest')
+    depthPixels:release()
+    return image, {mask=glint, depth=depth, x=pocketX, y=pocketY,
+        z=relief[1+(height/2+pocketY)*width+width/2+pocketX], relief=relief}
 end
 
 return bakeTowRock

@@ -18,10 +18,13 @@ local function frame()
     return (w-W*s)/2,(h-H*s)/2,s
 end
 
-function UI.world(run,ship)
+function UI.world(run,ship,camera,deferForeground)
     local signal = run and ship and Merchant.signal(run,ship)
-    if signal and signal.discovered then Art.draw(signal.x,signal.y,1.5,run.time) end
+    if signal and signal.visible then
+        return Art.draw(signal.x,signal.y,1.5,run.time,signal,camera,deferForeground)
+    end
 end
+UI.foreground = Art.foreground
 
 function UI.hud(run,ship,camera)
     local signal = run and ship and Merchant.signal(run,ship)

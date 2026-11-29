@@ -1,10 +1,13 @@
 -- Fixed oblique pose. Bake the rigid bodies separately so only the tow flexes.
 local Art = {}
 local bakeTowRock = require 'src.rendering.ships.merchant_tow_rock'
-local towRock, hull
+local Dust = require 'src.rendering.ships.merchant_dust'
+local towRock, mineral, hull
+local mineralColor = {.35,.73,.66}
+local pose = {}
 local g = love.graphics
-local function ink(hex)
-    g.setColor(math.floor(hex/65536)/255,math.floor(hex/256)%256/255,hex%256/255,1)
+local function ink(hex, alpha)
+    g.setColor(math.floor(hex/65536)/255,math.floor(hex/256)%256/255,hex%256/255,alpha or 1)
 end
 local function face(color,...)
     ink(color)
@@ -102,32 +105,125 @@ end
 
 function Art.preload()
     if hull then return end
-    towRock=bakeTowRock()
+    Dust.preload()
+    towRock,mineral=bakeTowRock()
     hull=bake(104,124,52,62,paintHull)
 end
 
-function Art.draw(x,y,scale,time)
+local function towPose(braking,age,time)
+    local coast, swing, angle = 0,0,0
+    if braking>0 then
+        local p = 1-braking
+        coast = -18*braking+8*p*p
+        swing = -14*braking-9*math.sin(math.pi*p)+5*p*p
+        angle = -.09*braking+.07*math.sin(math.pi*p)+.045*p*p
+    elseif age and age<3 then
+        local decay = math.exp(-2.35*age)
+        coast = decay*(8*math.cos(2.7*age)+22*math.sin(2.7*age))
+        swing = decay*(5*math.cos(2.4*age)+4*math.sin(2.4*age))
+        angle = decay*(.045*math.cos(2.7*age)+.06*math.sin(2.7*age))
+    end
+    pose.x,pose.y=-257+coast,-53+swing+math.sin(time*.42)*1.3
+    pose.angle,pose.cos,pose.sin=angle,math.cos(angle),math.sin(angle)
+    pose.pocketX=pose.x+mineral.x*pose.cos-mineral.y*pose.sin
+    pose.pocketY=pose.y+mineral.x*pose.sin+mineral.y*pose.cos
+    return math.max(0,coast)*.63
+end
+
+local function brakeJets(braking)
+    if braking<=0 then return end
+    local burn=math.sin(math.pi*braking)
+    for side=-1,1,2 do
+        local power=burn*(1+side*(braking-.45)*.65)
+        local x,y=32,side*13
+        local tipX,tipY=x+23*power,y+side*13*power
+        g.setColor(.32,.57,.85,.42*power)
+        g.polygon('fill',x-3,y-3,tipX-3,tipY-1,tipX,tipY,tipX-6,tipY+2,x-3,y+3)
+        g.setColor(.68,.86,.95,.83*power)
+        g.polygon('fill',x-2,y-1,x+12*power,y+side*6*power,x-2,y+2)
+    end
+end
+
+local function cableWave(along,age)
+    if not age then return 0 end
+    local t=(age+.14-(1-along)*.44)/.28
+    if t<=0 or t>=1 then return 0 end
+    return 7*math.sin(math.pi*t)^2
+end
+
+function Art.draw(x,y,scale,time,signal,camera,deferForeground)
+    if camera then
+        local view=camera:getFrustum()
+        if x+220*scale < view.rawLeft or x-530*scale > view.rawRight
+            or y+220*scale < view.rawTop or y-265*scale > view.rawBottom then return end
+    end
     Art.preload()
-    local sway=math.sin((time or 0)*.42)*1.3
+    time=time or 0
+    local braking=signal and signal.braking or 0
+    local age=signal and signal.stoppedFor
+    local opacity=math.min(1,(1-braking)*12)
+    local slack=towPose(braking,age,time)
+    local firstSag=.40*slack+cableWave(.18,age)
+    local midSag=slack+cableWave(.43,age)
+    local lastSag=.67*slack+cableWave(.73,age)
+    local bank=.26*braking*braking-.12*math.sin(math.pi*braking)
+    local hc,hs=math.cos(bank),math.sin(bank)
+    local glint=signal and Dust.charge(age) or 0
+    local active=false
+    if glint>0 then
+        local eyeX=camera and math.max(-.12,math.min(.12,(camera.x-x+145*scale)/(scale*1600))) or 0
+        local eyeY=camera and math.max(-.09,math.min(.09,(camera.y-y+32*scale)/(scale*1600))) or 0
+        active=Dust.prepare(pose,mineral,hull,age,time,eyeX,eyeY)
+    end
     g.push('all')
     g.translate(x,y)
     g.scale(scale)
+    if active then Dust.layer(false,pose) end
     g.setLineStyle('rough')
     g.setLineWidth(1)
     -- Fan the lines from individual hardpoints. Both cable ends inherit
     -- the pose of their own body; only the middle span sags.
     for i=0,8 do
         local t=i/8
-        local ax=-166-23*math.abs(2*t-1)
-        local ay=-93+89*t+sway
-        local by=-12+t*20
-        local bend=math.sin(i*2.3)
-        line(i%3==0 and 0x81909c or 0x48546a,ax,ay,ax+19,ay+8*bend,
-            ax+38,ay+(by-ay)*.36+6*bend,-89,ay*.23+by*.77+5*bend,-43,by)
+        local rx,ry=91-23*math.abs(2*t-1),-40+89*t
+        local ax=pose.x+rx*pose.cos-ry*pose.sin
+        local ay=pose.y+rx*pose.sin+ry*pose.cos
+        local socket=-12+t*20
+        local bx,by=-43*hc-socket*hs,-43*hs+socket*hc
+        local dx,dy=bx-ax,by-ay
+        local bend=math.sin(i*2.3)*(1-.55*braking)
+        ink(i%3==0 and 0x81909c or 0x48546a, opacity)
+        g.line(ax,ay,ax+.18*dx,ay+.16*dy+5*bend+firstSag,
+            ax+.43*dx,ay+.43*dy+6*bend+midSag,ax+.73*dx,ay+.75*dy+4*bend+lastSag,bx,by)
     end
-    g.setColor(1,1,1)
-    g.draw(towRock,-257,-53+sway,0,1,1,128,112)
+    g.setColor(1,1,1,opacity)
+    g.draw(towRock,pose.x,pose.y,pose.angle,1,1,128,112)
+    if glint>0 then
+        Dust.drawSeam(pose,mineral,age,glint)
+    end
+    g.push()
+    g.rotate(bank)
+    brakeJets(braking)
+    g.setColor(1,1,1,opacity)
     g.draw(hull,0,0,0,1,1,52,62)
+    g.pop()
+    if active and not deferForeground then Dust.layer(true,pose) end
+    g.pop()
+    if glint>0 then
+        local light={x=x+pose.pocketX*scale,y=y+pose.pocketY*scale,color=mineralColor,power=.61*glint,range=120*scale}
+        if active and deferForeground then
+            return light,{x=x,y=y,scale=scale,pocketX=pose.pocketX,pocketY=pose.pocketY}
+        end
+        return light
+    end
+end
+
+-- Draw this half after a player crossing the cloud and before the HUD.
+function Art.foreground(layer)
+    g.push('all')
+    g.translate(layer.x,layer.y)
+    g.scale(layer.scale)
+    Dust.layer(true,layer)
     g.pop()
 end
 return Art

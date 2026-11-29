@@ -1076,7 +1076,7 @@ function ShipRenderer.drawAIShip(self)
     end
 end
 
-function ShipRenderer.drawShip(self, capsuleSite, sun)
+function ShipRenderer.drawShip(self, capsuleSite, sun, mineralLight)
     if self.convoy then
         if not self.isDestroyed then ShipRenderer.drawAIShip(self) end
         return
@@ -1116,6 +1116,13 @@ function ShipRenderer.drawShip(self, capsuleSite, sun)
     local r, g, b, a = love.graphics.getColor()
     
     local reflection=CapsuleLight.sample(capsuleSite,renderX,renderY,renderRot)
+    if mineralLight then
+        local dx,dy=mineralLight.x-renderX,mineralLight.y-renderY
+        local power=LocalLight.powerAt(dx,dy,mineralLight.range,mineralLight.power)
+        if power>(reflection and reflection.power or 0) then
+            reflection=LocalLight.toHull(dx,dy,renderRot,mineralLight.color,power)
+        end
+    end
 
     if sun and sun.lightDir then
         local direction=sun.lightDir
