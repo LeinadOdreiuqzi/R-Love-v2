@@ -35,7 +35,7 @@ vec4 effect(vec4 color, Image image, vec2 uv, vec2 screen) {
 }
 ]]
 
-local function reduced()
+function Camera.reducedEffects()
     local loading = package.loaded['src.ui.loading_screen']
     return loading and loading.config.reducedEffects
 end
@@ -57,7 +57,7 @@ function Camera.draw(key, drawContent, ...)
     end
     optics = optics or g.newShader(source)
     local now = love.timer.getTime()
-    local still = reduced()
+    local still = Camera.reducedEffects()
     local target = g.getCanvas()
     g.push('all')
     g.setCanvas(layer)
@@ -75,7 +75,7 @@ function Camera.draw(key, drawContent, ...)
     g.setBlendMode('alpha','premultiplied')
     g.setShader(optics)
     optics:send('texel',{1/w,1/h})
-    optics:send('inventory',(key=='cargo' or key=='eva' or key=='loot') and 1 or 0)
+    optics:send('inventory',(key=='cargo' or key=='eva' or key=='loot' or key=='merchant') and 1 or 0)
     local settle = math.max(0,1-(now-(openings[key] or -1))/.22)
     optics:send('exposure',still and 1 or 1-.29*settle*settle)
     optics:send('grainFrame',still and 0 or math.floor(now*12)%251)
@@ -85,10 +85,10 @@ end
 
 -- Keep only recent positions. Drawing the glyph alone leaves stack counts clear.
 function Camera.itemEcho(key,data,x,y,size)
-    if reduced() or trail.key ~= key or (data and trail.data ~= data) then
+    if Camera.reducedEffects() or trail.key ~= key or (data and trail.data ~= data) then
         trail = {key=key,data=data}
     end
-    if reduced() then return end
+    if Camera.reducedEffects() then return end
     local now = love.timer.getTime()
     while trail[1] and now-trail[1].time >= lifetime do table.remove(trail,1) end
     local last = trail[#trail]

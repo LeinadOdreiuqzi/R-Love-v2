@@ -23,7 +23,6 @@ local function line(color,...)
 end
 local function bake(w,h,x,y,paint)
     local canvas=g.newCanvas(w,h,{dpiscale=1})
-    canvas:setFilter('nearest','nearest')
     g.push('all')
     g.setCanvas(canvas)
     g.origin()
@@ -35,7 +34,13 @@ local function bake(w,h,x,y,paint)
     g.setLineWidth(1)
     paint()
     g.pop()
-    return canvas
+    -- A display-mode change clears canvases. Keep the finished hull as a reloadable sprite.
+    local pixels=canvas:newImageData()
+    local sprite=g.newImage(pixels)
+    sprite:setFilter('nearest','nearest')
+    pixels:release()
+    canvas:release()
+    return sprite
 end
 
 local function paintHull()
