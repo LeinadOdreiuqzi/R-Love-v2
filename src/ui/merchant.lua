@@ -6,6 +6,7 @@ local Camera = require 'src.ui.menu_camera'
 local Glitch = require 'src.ui.text_glitch'
 local Glyph = require 'src.ui.inventory.item_glyph'
 local CargoPanel = require 'src.ui.inventory.cargo_panel'
+local InventoryUI = require 'src.ui.inventory_ui'
 local Art = require 'src.rendering.ships.merchant_art'
 local UI = {}
 UI.__index = UI
@@ -488,27 +489,26 @@ local function drawSaleLabel(l,anchor,entry,label,color,progress)
     end
 end
 
-local function drawBayStack(stack,x,y,w,h,pitch,debit)
+local function drawBayStack(stack,x,y,w,h,pitch,debit,focused)
     fill(x,y,w,h,debit and barterTile or selectedTile)
     local qty=stack.quantity or stack.data.quantity or 1
     local size=math.min(w,h,66)-4
     local iconX=x+(w-size)/2
     local iconY=y+(h-size)/2
-    if qty>1 and h<pitch then iconY=iconY-smallFont:getHeight()/2 end
+    if qty>1 and h<pitch then iconY=y end
     if debit and w<pitch then
         -- The debit occupies the upper left and the stack count the lower right.
         size=16
         iconX,iconY=x+w-size,y+1
     end
-    Menu.ink(Menu.paper)
-    Glyph(stack.data,iconX,iconY,size)
+    local rarity=InventoryUI:drawRarityIcon(iconX,iconY,size,stack)
     if debit then
         local take='−'..debit.taken
         fill(x,y,smallFont:getWidth(take)+5,smallFont:getHeight()+1,Menu.sage)
         text(smallFont,take,x+2,y,Menu.plate)
     end
     if qty>1 then rightText(smallFont,'×'..qty,x+w-3,y+h-smallFont:getHeight()-3,Menu.paper) end
-    Menu.mark(x,y,w,h,debit and Menu.sage or Menu.steel,debit~=nil)
+    Menu.mark(x,y,w,h,rarity,focused)
 end
 
 local function drawCargo(scene,l,hovered,debits)
@@ -537,11 +537,9 @@ local function drawCargo(scene,l,hovered,debits)
         local columns,rows=Grid.dimensions(stack)
         used=used+columns*rows
         local x,y,w,h=CargoPanel.rect(l.gridX,l.gridY,l.pitch,l.columns,slot,columns,rows)
-        drawBayStack(stack,x,y,w,h,l.pitch,debits and debits[slot])
+        drawBayStack(stack,x,y,w,h,l.pitch,debits and debits[slot],stack==entry)
         if stack==entry then
-            Menu.ink(gold,.15)
-            love.graphics.rectangle('fill',x,y,w,h)
-            Menu.mark(x,y,w,h,gold,true)
+            fill(x,y,2,h-4,gold)
         end
     end
     rightText(smallFont,('%d/%d'):format(used,l.capacity),l.bayX+l.bayW-gap,8,Menu.muted)
@@ -579,8 +577,7 @@ local function drawCargo(scene,l,hovered,debits)
             Menu.mark(x,y,sw,sh,Menu.sage,true)
         end
         local x,y=(mx-l.ox)/l.scale,(my-l.oy)/l.scale
-        Menu.ink(move and Menu.sage or gold)
-        Glyph(drag.entry.data,x-21,y-21,42)
+        InventoryUI:drawRarityIcon(x-21,y-21,42,drag.entry)
     end
 end
 

@@ -584,19 +584,21 @@ function InventoryUI:drawWeaponSlot(x, y, slotIndex, item)
 end
 
 -- Dibujar item
-function InventoryUI:drawItem(x, y, size, item, player)
-    local colors = uiState.colors
-    if not item or not item.data then return end
-    
+function InventoryUI:drawRarityIcon(x, y, size, item)
     local rColor = self:getItemRarityColor(item)
     
     -- Fondo con brillo sutil de rareza
     love.graphics.setColor(rColor[1], rColor[2], rColor[3], 0.2)
     love.graphics.rectangle("fill", x, y, size, size, 4, 4)
     
-    love.graphics.setColor(colors.text)
+    love.graphics.setColor(uiState.colors.text)
     drawItemGlyph(item.data, x, y, size)
+    return rColor
+end
 
+function InventoryUI:drawItem(x, y, size, item, player)
+    if not item or not item.data then return end
+    self:drawRarityIcon(x, y, size, item)
     if item.data.isEvolved then
         love.graphics.setColor(.78,.53,1)
         require('src.ui.combat_theme').star(x+size-7,y+7,5)
