@@ -499,24 +499,31 @@ local function addToStorage(self, comp, itemData, quantity, autoPack)
     return true
 end
 
--- Debita la bodega antes de buscar espacio: los ingredientes pueden liberar
--- la celda del resultado. Ante un rechazo se restauran las pilas originales.
-function InventorySystem:exchangeCargo(costs, output)
+-- Vista de solo lectura de las pilas que pagarán el coste, en orden de celda.
+function InventorySystem:previewCargoCost(costs)
     local cargo = self:getCompartment('ship')
-    local debits = {}
+    local debits, complete = {}, true
     for id, needed in pairs(costs) do
         for slot = 1, cargo.maxSlots do
             local entry = cargo.items[slot]
             if entry and entry.data.id == id then
                 local quantity = entry.quantity or entry.data.quantity or 1
                 local take = math.min(needed, quantity)
-                debits[slot] = {original = entry, remaining = quantity - take}
+                debits[slot] = {original = entry, taken = take, remaining = quantity - take}
                 needed = needed - take
                 if needed == 0 then break end
             end
         end
-        if needed > 0 then return false, 'Faltan objetos en la bodega.' end
+        if needed > 0 then complete = false end
     end
+    return debits, complete
+end
+
+-- Los ingredientes pueden liberar espacio para el resultado. Se restauran si no cabe.
+function InventorySystem:exchangeCargo(costs, output)
+    local debits, complete = self:previewCargoCost(costs)
+    if not complete then return false, 'Faltan objetos en la bodega.' end
+    local cargo = self:getCompartment('ship')
     for slot, debit in pairs(debits) do
         cargo.items[slot] = debit.remaining > 0 and copyStack(debit.original, debit.remaining) or nil
     end

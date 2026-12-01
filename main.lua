@@ -66,6 +66,12 @@ function love.keypressed(key)
     InputManager.keypressed(key)
 end
 
+function love.keyreleased(key)
+    local manager = World.get('stateManager')
+    local scene = manager and manager:top()
+    if scene and scene.keyreleased then scene:keyreleased(key) end
+end
+
 local function runDefeated()
     local run = World.get('runState')
     return run and run.defeat ~= nil

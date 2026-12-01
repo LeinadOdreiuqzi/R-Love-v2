@@ -187,13 +187,42 @@ function Merchant.buy(run, ship, phase, index, payment)
     return true
 end
 
-function Merchant.sellRecord(run, ship, phase)
+function Merchant.salePrice(data)
+    local item = Items:getItem(data.id) or data
+    if item.pricePending or type(item.value) ~= 'number' or item.value <= 0 then
+        return nil, 'Sin precio de venta'
+    end
+    return item.value
+end
+
+-- expected es la pila sobre la que empezó la pulsación, no solo su ID.
+function Merchant.sellCargo(run, ship, phase, anchor, expected)
     local v, reason = contact(run, ship, phase)
     if not v or phase ~= v.phase then return false, reason or 'Visita caducada.' end
-    local ok, failure = ship.inventory:exchangeCargo({survey_record = 1})
-    if not ok then return false, failure end
-    run:addCredits(Items:getItem('survey_record').value)
-    return true
+    local inv = ship.inventory
+    local entry = inv:getCompartment('ship').items[anchor]
+    if not entry or entry ~= expected then return false, 'La carga ha cambiado.' end
+    local price, why = Merchant.salePrice(entry.data)
+    if not price then return false, why end
+    local quantity = entry.quantity or entry.data.quantity or 1
+    if quantity > 1 then
+        entry.quantity, entry.data.quantity = quantity-1, quantity-1
+    elseif not inv:removeItemFromCompartment('ship', anchor) then
+        return false, 'La carga ha cambiado.'
+    end
+    run:addCredits(price)
+    return true, price
+end
+
+function Merchant.sellRecord(run, ship, phase)
+    if ship and ship.inventory then
+        for slot, entry in pairs(ship.inventory:getCompartment('ship').items) do
+            if entry.data.id == 'survey_record' then
+                return Merchant.sellCargo(run, ship, phase, slot, entry)
+            end
+        end
+    end
+    return false, 'Falta el registro cartográfico.'
 end
 
 function Merchant.learnSchematic(run, ship, phase)
