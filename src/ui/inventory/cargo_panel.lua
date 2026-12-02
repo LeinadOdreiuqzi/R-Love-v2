@@ -1,6 +1,5 @@
 local MenuTheme = require 'src.ui.menu_theme'
 local Grid = require 'src.item_systems.cargo_grid'
-local Theme = require 'src.ui.combat_theme'
 
 local Panel = {padding = 4, header = 64, inset = 15, gap = 12}
 
@@ -26,6 +25,11 @@ end
 function Panel.iconRect(x,y,w,h,pitch,limit)
     local size = Panel.iconSize(pitch,limit)
     return x+(w-size)/2,y+(h-size)/2,size
+end
+
+function Panel.overItem(x,y,pitch,columns,anchor,entry,mx,my,rotated)
+    local sx,sy,w,h = Panel.rect(x,y,pitch,columns,anchor,Grid.dimensions(entry,rotated))
+    return mx >= sx and my >= sy and mx < sx+w and my < sy+h
 end
 
 function Panel.hit(x, y, pitch, columns, capacity, mx, my)
@@ -64,19 +68,18 @@ function Panel.draw(view, ui, style, player)
         used = used + w*h
         local sx,sy,sw,sh = Panel.rect(x,y,pitch,columns,anchor,w,h)
         -- An occupied footprint is one tile, including the gaps between its cells.
-        g.setColor(colors.slotFilled)
-        g.rectangle('fill',sx,sy,sw,sh)
         if entry.hidden then
-            MenuTheme.mark(sx,sy,sw,sh,Theme.colors.muted)
+            g.setColor(colors.slotFilled)
+            g.rectangle('fill',sx,sy,sw,sh)
             g.setFont(style.font)
             g.setColor(colors.textSecondary)
             g.printf('?',sx,sy+(sh-style.font:getHeight())/2,sw,'center')
             if entry.progress then g.rectangle('fill',sx+3,sy+sh-4,(sw-6)*entry.progress,2) end
         else
-            local hovered = mx >= sx and my >= sy and mx < sx+sw and my < sy+sh
-            MenuTheme.mark(sx,sy,sw,sh,ui:getItemRarityColor(entry),hovered)
+            MenuTheme.itemSurface(sx,sy,sw,sh,ui:getItemRarityColor(entry),view.focused==entry)
             local ix,iy,size = Panel.iconRect(sx,sy,sw,sh,pitch,view.iconSize)
             ui:drawItem(ix,iy,size,entry,player)
+            ui:drawStackCount(sx,sy,sw,sh,entry)
         end
     end
     g.setFont(style.smallFont)

@@ -228,17 +228,14 @@ local function cargoAt(scene,l,mx,my)
     local cell=CargoPanel.hit(l.gridX,l.gridY,l.pitch,l.columns,l.capacity,mx,my)
     local anchor=cell and inv:cargoAnchor(cell)
     local entry=anchor and inv.items[anchor]
-    if entry then
-        local x,y,w,h=bayRect(l,anchor,entry)
-        if mx>=x and mx<x+w and my>=y and my<y+h then return anchor,entry end
-    end
+    if entry and CargoPanel.overItem(l.gridX,l.gridY,l.pitch,l.columns,anchor,entry,mx,my) then return anchor,entry end
 end
 
 local function focusedCargo(scene,l,x,y)
     local anchor,entry=cargoAt(scene,l,x,y)
-    if entry then return anchor,entry end
+    if entry then return anchor,entry,true end
     local saved=scene.cargoFocus
-    if saved and scene.ship.inventory.items[saved.anchor]==saved.entry then return saved.anchor,saved.entry end
+    if saved and scene.ship.inventory.items[saved.anchor]==saved.entry then return saved.anchor,saved.entry,true end
     saved=scene.lastCargo
     if saved and scene.ship.inventory.items[saved.anchor]==saved.entry then return saved.anchor,saved.entry end
 end
@@ -334,6 +331,8 @@ function UI:mousepressed(x,y,button)
             beginHold(self,op,'mouse',slot,entry,'button')
         elseif op=='credits' or op=='materials' then beginHold(self,op,'mouse',nil,nil,'button')
         else self:act(op) end
+    else
+        self.cargoFocus=nil
     end
     return true
 end
@@ -482,18 +481,17 @@ local function drawSaleLabel(l,anchor,entry,label,color,progress)
     local badgeH=smallFont:getHeight()+4
     local left=math.max(l.gridX,math.min(x+math.floor((w-badgeW)/2),l.bayX+l.bayW-gap-badgeW))
     local fitsInside=w>=badgeW+4 and h>=2*badgeH+8
-    local top=fitsInside and y+2 or y-badgeH+2
+    local top=fitsInside and y+2 or y-badgeH
     fill(left,top,badgeW,badgeH,Menu.plate)
     text(smallFont,label,left+5,top+1,color)
-    fill(x,y+2,2,math.min(10,h/3),color)
     if progress then
-        fill(x,y+h-6,w,6,Menu.plate)
-        fill(x,y+h-5,w*progress,4,color)
+        fill(x+2,y+h-8,w-4,6,Menu.plate)
+        fill(x+2,y+h-7,(w-4)*progress,4,color)
     end
 end
 
 local function drawBayStack(stack,x,y,w,h,pitch,debit,focused)
-    fill(x,y,w,h,debit and barterTile or selectedTile)
+    Menu.itemSurface(x,y,w,h,InventoryUI:getItemRarityColor(stack),focused,debit and barterTile)
     local qty=stack.quantity or stack.data.quantity or 1
     local size=math.min(w,h,66)-4
     local iconX=x+(w-size)/2
@@ -504,14 +502,13 @@ local function drawBayStack(stack,x,y,w,h,pitch,debit,focused)
         size=16
         iconX,iconY=x+w-size,y+1
     end
-    local rarity=InventoryUI:drawRarityIcon(iconX,iconY,size,stack)
+    InventoryUI:drawRarityIcon(iconX,iconY,size,stack)
     if debit then
         local take='−'..debit.taken
-        fill(x,y,smallFont:getWidth(take)+5,smallFont:getHeight()+1,Menu.sage)
-        text(smallFont,take,x+2,y,Menu.plate)
+        fill(x+2,y+2,smallFont:getWidth(take)+5,smallFont:getHeight()+1,Menu.sage)
+        text(smallFont,take,x+4,y+2,Menu.plate)
     end
-    if qty>1 then rightText(smallFont,'×'..qty,x+w-3,y+h-smallFont:getHeight()-3,Menu.paper) end
-    Menu.mark(x,y,w,h,rarity,focused)
+    InventoryUI:drawStackCount(x,y,w,h,stack)
 end
 
 local function drawCargo(scene,l,hovered,debits)
@@ -532,18 +529,15 @@ local function drawCargo(scene,l,hovered,debits)
     end
 
     local mx,my=love.mouse.getPosition()
-    local anchor,entry=focusedCargo(scene,l,mx,my)
+    local anchor,entry,focused=focusedCargo(scene,l,mx,my)
     local drag=scene.drag
-    if drag and drag.active then anchor,entry=drag.anchor,drag.entry end
+    if drag and drag.active then anchor,entry,focused=drag.anchor,drag.entry,true end
     local used=0
     for slot,stack in pairs(inv.items) do
         local columns,rows=Grid.dimensions(stack)
         used=used+columns*rows
         local x,y,w,h=CargoPanel.rect(l.gridX,l.gridY,l.pitch,l.columns,slot,columns,rows)
-        drawBayStack(stack,x,y,w,h,l.pitch,debits and debits[slot],stack==entry)
-        if stack==entry then
-            fill(x,y,2,h-4,gold)
-        end
+        drawBayStack(stack,x,y,w,h,l.pitch,debits and debits[slot],focused and stack==entry)
     end
     rightText(smallFont,('%d/%d'):format(used,l.capacity),l.bayX+l.bayW-gap,8,Menu.muted)
 
@@ -577,10 +571,12 @@ local function drawCargo(scene,l,hovered,debits)
         if move then
             local w,h=Grid.dimensions(drag.entry,move.rotated)
             local x,y,sw,sh=CargoPanel.rect(l.gridX,l.gridY,l.pitch,l.columns,move.target,w,h)
-            Menu.mark(x,y,sw,sh,Menu.sage,true)
+            Menu.ink(Menu.sage)
+            love.graphics.rectangle('line',x+1,y+1,sw-2,sh-2)
         end
         local x,y=(mx-l.ox)/l.scale,(my-l.oy)/l.scale
         InventoryUI:drawRarityIcon(x-21,y-21,42,drag.entry)
+        InventoryUI:drawStackCount(x-21,y-21,42,42,drag.entry)
     end
 end
 
@@ -646,13 +642,12 @@ local function drawFootprint(item,owned,x,top,w,bottom)
     local sx=x+math.floor((90-sw)/2)
     local sy=mid-math.floor(sh/2)
     for r=0,rows-1 do
-        for c=0,columns-1 do fill(sx+c*pitch,sy+r*pitch,pitch-gutter,pitch-gutter,tile) end
+        for c=0,columns-1 do Menu.itemSurface(sx+c*pitch,sy+r*pitch,pitch-gutter,pitch-gutter,item.rarity.color) end
     end
     local size=math.min(88,sw*1.45,sh*1.7)
     if item.category=='consumable' then size=math.min(sw,sh) end
     Menu.ink(item.rarity.color)
     Glyph(item,sx+(sw-size)/2,sy+(sh-size)/2,size)
-    Menu.mark(sx,sy,sw,sh,item.rarity.color)
     local shape=columns*rows==1 and '1 celda' or ('%d × %d celdas'):format(columns,rows)
     text(bodyFont,shape,x+100,mid-bodyFont:getHeight(),Menu.paper)
     text(smallFont,'En bodega · '..owned,x+100,mid+2,Menu.muted)

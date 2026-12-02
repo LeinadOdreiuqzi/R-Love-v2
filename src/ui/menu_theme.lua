@@ -94,6 +94,26 @@ function Menu.inventoryPanel(x,y,w,h)
     Menu.project(x,y,w,h,0,false,1,true)
 end
 
+local markWidth, markOpacity = 1, .66
+
+-- Both layers use the item's occupied rectangle, including internal cell gaps.
+function Menu.itemSurface(x,y,w,h,color,focused,base)
+    local g = love.graphics
+    base = base or Menu.plate
+    local tint = .26
+    g.setColor(base[1]*(1-tint)+color[1]*tint,base[2]*(1-tint)+color[2]*tint,
+        base[3]*(1-tint)+color[3]*tint,1)
+    g.rectangle('fill',x,y,w,h)
+    if focused then
+        Menu.ink(color,markOpacity)
+        g.rectangle('fill',x,y,w,markWidth)
+        g.rectangle('fill',x,y+h-markWidth,w,markWidth)
+        -- Keep the translucent corners at the same intensity as the sides.
+        g.rectangle('fill',x,y+markWidth,markWidth,h-2*markWidth)
+        g.rectangle('fill',x+w-markWidth,y+markWidth,markWidth,h-2*markWidth)
+    end
+end
+
 function Menu.panel(x,y,w,h,alpha)
     local loading = package.loaded['src.ui.loading_screen']
     local reduced = loading and loading.config and loading.config.reducedEffects
@@ -103,8 +123,8 @@ end
 -- An open registration mark describes an item footprint or interactive target.
 function Menu.mark(x,y,w,h,color,active)
     local g = love.graphics
-    Menu.ink(color,active and .98 or .66)
-    g.rectangle('fill',x+2,y+h-3,math.max(2,w-4),active and 2 or 1)
+    Menu.ink(color,active and .98 or markOpacity)
+    g.rectangle('fill',x+2,y+h-3,math.max(2,w-4),active and 2 or markWidth)
     g.rectangle('fill',x+2,y+h-6,2,3)
 end
 

@@ -52,16 +52,23 @@ local function hit(l, x, y)
     if slot then return 'passives', slot end
 end
 
-local function itemAt(l, side, cell)
+local function itemAt(l, side, cell, mx, my)
     if side == 'ship' then
         local anchor = l.inv:cargoAnchor(cell)
         local item = l.inv.items[anchor]
-        if item then return anchor, anchor, item, item.rotated end
+        if item and CargoPanel.overItem(l.right,l.top,l.pitch,columns,anchor,item,mx,my) then
+            return anchor, anchor, item, item.rotated
+        end
     elseif side == 'box' then
         local anchor = Loot.boxCells(l.box)[cell]
         for i = 1, l.box.revealed do
             local p = l.box.placements[i]
-            if p.anchor == anchor then return i, anchor, Loot.boxEntry(l.box, i), p.rotated end
+            if p.anchor == anchor then
+                local entry = Loot.boxEntry(l.box,i)
+                if entry and CargoPanel.overItem(l.left,l.top,l.pitch,columns,anchor,entry,mx,my,p.rotated) then
+                    return i,anchor,entry,p.rotated
+                end
+            end
         end
     elseif side then
         local entry = l.inv:getCompartment(side).items[cell]
@@ -87,7 +94,8 @@ function Exchange.press(ui, x, y, button)
         return
     end
     local side, cell = hit(l, x, y)
-    local index, anchor, entry, rotated = itemAt(l, side, cell)
+    local index, anchor, entry, rotated = itemAt(l,side,cell,x,y)
+    ui.pinnedItem = entry and (side=='box' and l.box.placements[index] or entry)
     if not entry then return end
     ui.message = ''
     if love.keyboard.isDown('lshift') then
@@ -185,19 +193,25 @@ local function drawContents(ui)
     local g, l = love.graphics, layout(ui)
     local mx, my = love.mouse.getPosition()
     local side, cell = hit(l, mx, my)
+    local index,_,hovered,rotation = itemAt(l,side,cell,mx,my)
+    local focus = ui.pinnedItem
+    if hovered and not ui.drag then
+        focus = side=='box' and l.box.placements[index] or hovered
+    end
     local target = ui.inspecting
-    local boxItems = {}
+    local boxItems,boxFocus = {},nil
     for i, place in ipairs(l.box.placements) do
         local entry = Loot.boxEntry(l.box,i) or {id=l.box[i]}
         boxItems[place.anchor] = {data=entry.data or entry, quantity=entry.quantity, rotated=place.rotated,
             hidden=i>l.box.revealed, progress=i==l.box.revealed+1 and math.min(1,target.search/.48)}
+        if place==focus then boxFocus=boxItems[place.anchor] end
     end
     InventoryUI:drawCargoPanel({x=l.left,y=l.top,pitch=l.pitch,iconSize=l.iconSize,columns=columns,capacity=l.box.capacity,
-        items=boxItems,title=target.name,tint=target.color,
+        items=boxItems,focused=boxFocus,title=target.name,tint=target.color,
         hint=l.box.revealed<#l.box and 'Buscando objetos...' or #l.box==0 and 'Vacío' or nil},ui.player)
     InventoryUI:drawCargoPanel({x=l.right,y=l.top,pitch=l.pitch,iconSize=l.iconSize,columns=columns,capacity=l.inv.maxSlots,
-        items=l.inv.items,title=CargoPanel.shipTitle(ui.player)},ui.player)
-    InventoryUI:drawLootEquipment(ui.player)
+        items=l.inv.items,focused=focus,title=CargoPanel.shipTitle(ui.player)},ui.player)
+    InventoryUI:drawLootEquipment(ui.player,focus)
     local closeX = l.right+columns*l.pitch-58
     MenuTheme.mark(closeX,l.top-34,58,24,MenuTheme.sage)
     g.setFont(Theme.small)
@@ -219,6 +233,7 @@ local function drawContents(ui)
         local x,y = mx-d.size/2,my-d.size/2
         MenuCamera.itemEcho('loot',icon.data,x,y,d.size)
         InventoryUI:drawItem(x,y,d.size,icon,ui.player)
+        InventoryUI:drawStackCount(x,y,d.size,d.size,icon)
         hint = not side and 'Suelta fuera para cancelar' or (anchor or not onGrid) and 'Suelta para colocar' or 'No cabe aquí'
         if Grid.canRotate(d.entry) then hint = hint .. '   ·   R para girar' end
     else
@@ -229,12 +244,9 @@ local function drawContents(ui)
     local hintWidth = l.right+columns*l.pitch-l.left
     local hintY = l.top+math.ceil(math.max(l.box.capacity,l.inv.maxSlots)/columns)*l.pitch+34
     g.printf(ui.message ~= '' and ui.message or hint,l.left,hintY,hintWidth,'center')
-    if side and not ui.drag then
-        local _, _, entry, rotated = itemAt(l,side,cell)
-        if entry then
-            local w,h = Grid.dimensions(entry,rotated)
-            Theme.tooltip(ui.player,entry.data or entry,mx,my,('Carga · %d×%d'):format(w,h))
-        end
+    if hovered and not ui.drag then
+        local w,h = Grid.dimensions(hovered,rotation)
+        Theme.tooltip(ui.player,hovered.data or hovered,mx,my,('Carga · %d×%d'):format(w,h))
     end
 end
 

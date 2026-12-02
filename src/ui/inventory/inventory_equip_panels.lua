@@ -38,57 +38,7 @@ function InventoryEquipPanels.drawWeaponPanel(parentUI, uiState, weaponCompartme
         local row = math.floor((i - 1) / columns)
         local x = startX + col * (slotSize + padding)
         local y = startY + row * (slotSize + padding)
-        InventoryEquipPanels.drawWeaponSlot(parentUI, uiState, x, y, i, weaponCompartment.items[i])
-    end
-end
-
---[[
-    Dibujar slot de arma
---]]
-function InventoryEquipPanels.drawWeaponSlot(parentUI, uiState, x, y, slotIndex, item)
-    local colors = uiState.colors
-    local slotSize = uiState.slotSize
-    
-    -- Determinar color del slot
-    local slotColor = colors.slotEmpty
-    if item then
-        slotColor = colors.slotFilled
-    end
-    
-    -- Slot 1 tiene color especial (arma por defecto)
-    if slotIndex == 1 then
-        slotColor = {0.2, 0.15, 0.1, 0.7}
-    end
-    
-    -- Feedback visual para drag and drop
-    if uiState.draggedItem then
-        if parentUI:isMouseOverSlot(x, y, slotSize) then
-            if parentUI:isValidDropTarget("weapons", slotIndex) then
-                slotColor = colors.slotDragTarget
-            else
-                slotColor = {0.4, 0.1, 0.1, 0.8}
-            end
-        elseif parentUI:isValidDropTarget("weapons", slotIndex) then
-            slotColor = {colors.slotDragTarget[1], colors.slotDragTarget[2], colors.slotDragTarget[3], 0.3}
-        end
-    elseif parentUI:isMouseOverSlot(x, y, slotSize) then
-        slotColor = colors.slotHover
-    end
-    
-    -- Dibujar slot
-    love.graphics.setColor(slotColor)
-    love.graphics.rectangle("fill", x, y, slotSize, slotSize)
-    
-    -- Indicador de slot número
-    love.graphics.setColor(1, 1, 1, 0.3)
-    love.graphics.setFont(uiState.smallFont)
-    love.graphics.print(tostring(slotIndex), x + 4, y + 2)
-    
-    -- Dibujar item si existe
-    if item then
-        local size = parentUI:equipmentIconSize()
-        local inset = (slotSize-size)/2
-        parentUI:drawItem(x+inset,y+inset,size,item)
+        parentUI:drawGearSlot('weapons',x,y,i,weaponCompartment.items[i])
     end
 end
 
@@ -251,47 +201,7 @@ function InventoryEquipPanels.drawPassivePanel(parentUI, uiState, passiveCompart
         local row = math.floor((i - 1) / columns)
         local x = startX + col * (slotSize + padding)
         local y = startY + row * (slotSize + padding)
-        InventoryEquipPanels.drawPassiveSlot(parentUI, uiState, x, y, i, passiveCompartment.items[i], player)
-    end
-end
-
---[[
-    Dibujar slot de pasivo
---]]
-function InventoryEquipPanels.drawPassiveSlot(parentUI, uiState, x, y, slotIndex, item, player)
-    local colors = uiState.colors
-    local slotSize = uiState.slotSize
-    
-    local slotColor = colors.slotEmpty
-    if item then
-        slotColor = colors.slotFilled
-    end
-    
-    if uiState.selectedPassiveSlot == slotIndex then
-        slotColor = colors.slotSelected
-    end
-    
-    if uiState.draggedItem then
-        if parentUI:isMouseOverSlot(x, y, slotSize) then
-            if parentUI:isValidDropTarget("passives", slotIndex) then
-                slotColor = colors.slotDragTarget
-            else
-                slotColor = {0.4, 0.1, 0.1, 0.8}
-            end
-        elseif parentUI:isValidDropTarget("passives", slotIndex) then
-            slotColor = {colors.slotDragTarget[1], colors.slotDragTarget[2], colors.slotDragTarget[3], 0.3}
-        end
-    elseif parentUI:isMouseOverSlot(x, y, slotSize) then
-        slotColor = colors.slotHover
-    end
-    
-    love.graphics.setColor(slotColor)
-    love.graphics.rectangle("fill", x, y, slotSize, slotSize)
-    
-    if item then
-        local size = parentUI:equipmentIconSize()
-        local inset = (slotSize-size)/2
-        parentUI:drawItem(x+inset,y+inset,size,item)
+        parentUI:drawGearSlot('passives',x,y,i,passiveCompartment.items[i], player)
     end
 end
 
@@ -423,8 +333,7 @@ function InventoryEquipPanels.equipPassiveItem(uiState, slotIndex, slotType, pla
     
     local fromCompartment = (slotType == "inventory") and 'ship' or 'eva'
     if player.inventory:transferItemBetweenCompartments(fromCompartment, slotIndex, 'passives', targetSlot) then
-        uiState.selectedPassiveSlot = targetSlot
-        uiState.passiveSlotHighlightTimer = 2.0
+        uiState.pinnedItem = passiveComp.items[targetSlot]
         
         local audio = getAudio()
         if audio and audio.play then

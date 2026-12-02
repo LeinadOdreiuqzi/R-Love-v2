@@ -15,9 +15,10 @@ local masks = {
     generic = {"   #####   ", "  ##   ##  ", "  # ### #  ", "  # ### #  ", "  ##   ##  ", "   #####   "}
 }
 
+-- Coordinates stay fixed when new item families extend the shared atlas.
 local spriteCells = {
-    repair_kit = 0, hull_kit_enhanced = 1, hull_kit_superior = 2,
-    salvaged_fuel = 3, enhanced_fuel = 4, eva_repair_kit = 5
+    repair_kit = {0,0}, hull_kit_enhanced = {1,0}, hull_kit_superior = {2,0},
+    salvaged_fuel = {0,1}, enhanced_fuel = {1,1}, eva_repair_kit = {2,1}
 }
 local spriteSize = 128
 local atlas, quads
@@ -27,10 +28,9 @@ local function loadSprites()
     atlas:setFilter('nearest', 'nearest')
     atlas:setMipmapFilter('nearest')
     local width, height = atlas:getDimensions()
-    local columns = width / spriteSize
     quads = {}
     for id, cell in pairs(spriteCells) do
-        quads[id] = love.graphics.newQuad((cell%columns)*spriteSize, math.floor(cell/columns)*spriteSize,
+        quads[id] = love.graphics.newQuad(cell[1]*spriteSize, cell[2]*spriteSize,
             spriteSize, spriteSize, width, height)
     end
 end

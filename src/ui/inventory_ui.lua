@@ -25,13 +25,10 @@ local uiState = {
     
     -- Tooltip y Hover
     hoveredItem = nil,
-    hoveredSlotPos = {x = 0, y = 0},
-    hoveredSlotType = nil,
+    pinnedItem = nil,
     tooltipWidth = 220,
     
     -- Selección de slots
-    selectedPassiveSlot = nil,
-    passiveSlotHighlightTimer = 0,
     selectedPassiveItemFromInventory = nil, -- Item pasivo seleccionado del inventario común
     
     -- Modal de opciones (estilo mejorado)
@@ -224,6 +221,7 @@ function InventoryUI:close()
     if not uiState.isOpen then return end
     uiState.isOpen = false
     uiState.showPilotStats = false
+    uiState.pinnedItem, uiState.focusedItem, uiState.hoveredItem = nil, nil, nil
     -- Limpiar estado de drag y modal al cerrar
     uiState.draggedItem = nil
     uiState.draggedFromSlot = nil
@@ -287,23 +285,6 @@ function InventoryUI:update(dt, player)
     uiState.mouseX = love.mouse.getX()
     uiState.mouseY = love.mouse.getY()
     
-    -- Resetear hover cada frame
-    uiState.hoveredItem = nil
-    uiState.hoveredSlotType = nil
-    
-    -- Solo detectar hover si no estamos arrastrando nada
-    if not uiState.draggedItem then
-        self:updateHoverDetection(player)
-    end
-    
-    -- Actualizar timer de highlight para items pasivos
-    if uiState.passiveSlotHighlightTimer > 0 then
-        uiState.passiveSlotHighlightTimer = uiState.passiveSlotHighlightTimer - dt
-        if uiState.passiveSlotHighlightTimer <= 0 then
-            uiState.selectedPassiveSlot = nil
-        end
-    end
-    
     -- Recalcular layout si cambió el tamaño de pantalla
     local screenWidth = love.graphics.getWidth()
     local screenHeight = love.graphics.getHeight()
@@ -316,55 +297,23 @@ function InventoryUI:update(dt, player)
     end
 end
 
--- Nueva función para detectar el slot bajo el mouse
-function InventoryUI:updateHoverDetection(player)
-    if not player or not player.inventory then return end
-    local shipComp = (player.inventory.getCompartment and player.inventory:getCompartment('ship')) or player.inventory
-    local cell = self:getInventorySlotAt(uiState.mouseX, uiState.mouseY, shipComp)
+local function pointedItem(self, player, mx, my)
+    local inv = player.inventory
+    local ship = (inv.getCompartment and inv:getCompartment('ship')) or inv
+    local cell = self:getInventorySlotAt(mx,my,ship)
     if cell then
-        local anchor = player.inventory:cargoAnchor(cell) or cell
-        local x, y = cargoCell(anchor)
-        uiState.hoveredItem = shipComp.items[anchor]
-        uiState.hoveredSlotPos = {x = x, y = y}
-        uiState.hoveredSlotType = 'inventory'
+        local anchor = inv:cargoAnchor(cell)
+        local entry = anchor and ship.items[anchor]
+        local x,y = cargoCell(1)
+        if entry and CargoPanel.overItem(x,y,uiState.layout.cargoPitch,uiState.layout.cargoColumns,
+            anchor,entry,mx,my) then return entry end
         return
     end
-    
-    -- 2. Verificar EVA
-    local evaComp = player.inventory:getCompartment('eva')
-    if evaComp then
-        local evaSlot = self:getEVASlotAt(uiState.mouseX, uiState.mouseY, evaComp)
-        if evaSlot then
-            uiState.hoveredItem = evaComp.items[evaSlot]
-            uiState.hoveredSlotPos = {x = uiState.mouseX, y = uiState.mouseY} -- Posición aproximada para tooltip
-            uiState.hoveredSlotType = "eva"
-            return
-        end
-    end
-    
-    -- 3. Verificar Armas
-    local weaponComp = player.inventory:getCompartment('weapons')
-    if weaponComp then
-        local weaponSlot = self:getWeaponSlotAt(uiState.mouseX, uiState.mouseY, weaponComp)
-        if weaponSlot then
-            uiState.hoveredItem = weaponComp.items[weaponSlot]
-            uiState.hoveredSlotPos = {x = uiState.mouseX, y = uiState.mouseY}
-            uiState.hoveredSlotType = "weapons"
-            return
-        end
-    end
-    
-    -- 4. Verificar Pasivos
-    local passiveComp = player.inventory:getCompartment('passives')
-    if passiveComp then
-        local passiveSlot = self:getPassiveSlotAt(uiState.mouseX, uiState.mouseY, passiveComp)
-        if passiveSlot then
-            uiState.hoveredItem = passiveComp.items[passiveSlot]
-            uiState.hoveredSlotPos = {x = uiState.mouseX, y = uiState.mouseY}
-            uiState.hoveredSlotType = "passives"
-            return
-        end
-    end
+    if not inv.getCompartment then return end
+    local eva, weapons, passives = inv:getCompartment('eva'), inv:getCompartment('weapons'), inv:getCompartment('passives')
+    return (eva and eva.items[self:getEVASlotAt(mx,my,eva)])
+        or (weapons and weapons.items[self:getWeaponSlotAt(mx,my,weapons)])
+        or (passives and passives.items[self:getPassiveSlotAt(mx,my,passives)])
 end
 
 -- Renderizar UI
@@ -381,6 +330,11 @@ local function drawContents(self,player)
     
     love.graphics.push()
     
+    uiState.mouseX,uiState.mouseY = love.mouse.getPosition()
+    uiState.hoveredItem = not uiState.draggedItem and not uiState.modal.isOpen
+        and pointedItem(self,player,uiState.mouseX,uiState.mouseY) or nil
+    uiState.focusedItem = uiState.draggedItem or uiState.hoveredItem or uiState.pinnedItem
+
     -- Dibujar panel de inventario
     local shipComp = (player.inventory.getCompartment and player.inventory:getCompartment('ship')) or player.inventory
     self:drawInventoryPanel(shipComp, player)
@@ -450,7 +404,7 @@ function InventoryUI:drawInventoryPanel(compartment, player)
     local hint = recovery > 0 and ('O · Recuperar carga (%d)'):format(recovery) or 'R · Girar objeto 2×3'
     local x,y = cargoCell(1)
     self:drawCargoPanel({x=x, y=y, pitch=pitch, iconSize=layout.iconSize, columns=layout.cargoColumns,
-        capacity=compartment.maxSlots, items=compartment.items, title=CargoPanel.shipTitle(player), hint=hint}, player)
+        capacity=compartment.maxSlots, items=compartment.items, focused=uiState.focusedItem, title=CargoPanel.shipTitle(player), hint=hint}, player)
     if player.stats and player.shipConfig then
         love.graphics.setFont(uiState.smallFont)
         local x, y, w, h = statsButton()
@@ -513,7 +467,7 @@ function InventoryUI:drawEVAPanel(evaCompartment)
     for i = 1, evaCompartment.maxSlots do
         local x = startX + (i - 1) * (slotSize + padding)
         local y = startY
-        self:drawEVASlot(x, y, i, evaCompartment.items[i])
+        self:drawGearSlot('eva',x,y,i,evaCompartment.items[i])
     end
 end
 
@@ -529,7 +483,8 @@ function InventoryUI:layoutLootEquipment(player, x, pitch)
     uiState.mouseX, uiState.mouseY = love.mouse.getPosition()
 end
 
-function InventoryUI:drawLootEquipment(player)
+function InventoryUI:drawLootEquipment(player,focused)
+    uiState.focusedItem = focused
     self:drawEVAPanel(player.inventory:getCompartment('eva'))
     self:drawWeaponPanel(player.inventory:getCompartment('weapons'))
     self:drawPassivePanel(player.inventory:getCompartment('passives'), player)
@@ -540,60 +495,58 @@ function InventoryUI:drawCargoPanel(view, player)
     CargoPanel.draw(view, self, uiState, player)
 end
 
--- Dibujar slot EVA
-function InventoryUI:drawEVASlot(x, y, slotIndex, item)
-    local colors = uiState.colors
-    local slotSize = uiState.slotSize
-    
-    -- Determinar color del slot
-    local slotColor = colors.slotEmpty
-    if item then
-        slotColor = colors.slotFilled
-    end
-    
-    -- Feedback visual para drag and drop
+-- The EVA, weapon and passive compartments use the same occupied tile.
+function InventoryUI:drawGearSlot(kind,x,y,index,item,player)
+    local g,colors,size = love.graphics,uiState.colors,uiState.slotSize
+    local hovered = self:isMouseOverSlot(x,y,size)
+    local base
     if uiState.draggedItem then
-        if self:isMouseOverSlot(x, y, slotSize) then
-            if self:isValidDropTarget("eva", slotIndex) then
-                slotColor = colors.slotDragTarget
-            else
-                slotColor = {0.4, 0.1, 0.1, 0.8} -- Rojo
-            end
-        elseif self:isValidDropTarget("eva", slotIndex) then
-            slotColor = {colors.slotDragTarget[1], colors.slotDragTarget[2], colors.slotDragTarget[3], 0.3}
+        if self:isValidDropTarget(kind,index) then
+            base = hovered and colors.slotDragTarget or {.13,.26,.20,.85}
+        elseif hovered then
+            base = {.4,.1,.1,.8}
         end
-    elseif self:isMouseOverSlot(x, y, slotSize) then
-        slotColor = colors.slotHover
     end
-    
-    -- Dibujar slot
-    love.graphics.setColor(slotColor)
-    love.graphics.rectangle("fill", x, y, slotSize, slotSize)
-    
-    -- Dibujar item si existe
     if item then
-        local size = self:equipmentIconSize()
-        local inset = (slotSize-size)/2
-        self:drawItem(x+inset,y+inset,size,item)
+        MenuTheme.itemSurface(x,y,size,size,self:getItemRarityColor(item),uiState.focusedItem==item,base)
+    else
+        g.setColor(base or (hovered and colors.slotHover or colors.slotEmpty))
+        g.rectangle('fill',x,y,size,size)
+    end
+    if kind=='weapons' then
+        g.setColor(1,1,1,.3)
+        g.setFont(uiState.smallFont)
+        g.print(tostring(index),x+4,y+2)
+    end
+    if item then
+        local icon = self:equipmentIconSize()
+        local inset = (size-icon)/2
+        self:drawItem(x+inset,y+inset,icon,item,player)
+        self:drawStackCount(x,y,size,size,item)
     end
 end
 
--- Dibujar slot de arma
-function InventoryUI:drawWeaponSlot(x, y, slotIndex, item)
-    return InventoryEquipPanels.drawWeaponSlot(self, uiState, x, y, slotIndex, item)
+function InventoryUI:drawRarityIcon(x,y,size,item)
+    love.graphics.setColor(uiState.colors.text)
+    drawItemGlyph(item.data,x,y,size)
+    return self:getItemRarityColor(item)
 end
 
--- Dibujar item
-function InventoryUI:drawRarityIcon(x, y, size, item)
-    local rColor = self:getItemRarityColor(item)
-    
-    -- Fondo con brillo sutil de rareza
-    love.graphics.setColor(rColor[1], rColor[2], rColor[3], 0.2)
-    love.graphics.rectangle("fill", x, y, size, size, 4, 4)
-    
-    love.graphics.setColor(uiState.colors.text)
-    drawItemGlyph(item.data, x, y, size)
-    return rColor
+local stackFont
+function InventoryUI:drawStackCount(x,y,w,h,item)
+    local quantity = item.quantity or item.data.quantity or 1
+    if quantity <= 1 then return end
+    local g = love.graphics
+    stackFont = stackFont or g.newFont(11)
+    local label = '×'..quantity
+    local width,height = stackFont:getWidth(label),stackFont:getHeight()
+    local scale = math.min(1,(w-4)/width,(h-4)/height)
+    if scale <= 0 then return end
+    local left,top = math.floor(x+w-2-width*scale),math.floor(y+h-2-height*scale)
+    g.setColor(0,0,0,.78)
+    g.print(label,stackFont,left+1,top+1,0,scale,scale)
+    g.setColor(1,1,1,.96)
+    g.print(label,stackFont,left,top,0,scale,scale)
 end
 
 function InventoryUI:drawItem(x, y, size, item, player)
@@ -616,12 +569,6 @@ function InventoryUI:drawItem(x, y, size, item, player)
         love.graphics.setFont(uiState.smallFont)
         love.graphics.setColor(tint)
         love.graphics.print(label, x + 3, y + 2)
-    end
-    -- Cantidad
-    if item.quantity and item.quantity > 1 then
-        love.graphics.setFont(uiState.smallFont)
-        love.graphics.setColor(1, 1, 1, 0.9)
-        love.graphics.print("x"..item.quantity, x + size - 18, y + size - 14)
     end
 end
 
@@ -650,6 +597,7 @@ function InventoryUI:drawDraggedItem()
     love.graphics.rectangle("fill", x - 2, y - 2, size + 4, size + 4)
     
     self:drawItem(x, y, size, uiState.draggedItem)
+    self:drawStackCount(x,y,size,size,uiState.draggedItem)
 end
 
 -- Dibujar modal de opciones
@@ -711,6 +659,8 @@ function InventoryUI:mousepressed(x, y, button, player)
         return
     end
     
+    if button == 1 or button == 2 then uiState.pinnedItem = pointedItem(self,player,x,y) end
+
     -- Solo manejar drag con clic izquierdo
     if button == 1 then
         local bx, by, bw, bh = statsButton()
@@ -727,7 +677,7 @@ function InventoryUI:mousepressed(x, y, button, player)
         if inventorySlot then
             inventorySlot = player.inventory:cargoAnchor(inventorySlot) or inventorySlot
             local item = shipComp.items[inventorySlot]
-            if item then
+            if item and item==uiState.pinnedItem then
                 -- Si se presiona Shift, transferencia inteligente
                 if love.keyboard.isDown("lshift") or love.keyboard.isDown("rshift") then
                     local data = item.data
@@ -821,7 +771,7 @@ function InventoryUI:mousepressed(x, y, button, player)
         local shipComp = (player.inventory.getCompartment and player.inventory:getCompartment('ship')) or player.inventory
         local inventorySlot = self:getInventorySlotAt(x, y, shipComp)
         inventorySlot = inventorySlot and player.inventory:cargoAnchor(inventorySlot)
-        if inventorySlot and shipComp.items[inventorySlot] then
+        if inventorySlot and uiState.pinnedItem and shipComp.items[inventorySlot]==uiState.pinnedItem then
             self:openModal(x, y, inventorySlot, "inventory")
             return
         end
@@ -1354,11 +1304,6 @@ end
 -- Dibujar panel de pasivos
 function InventoryUI:drawPassivePanel(passiveCompartment, player)
     return InventoryEquipPanels.drawPassivePanel(self, uiState, passiveCompartment, player)
-end
-
--- Dibujar slot de pasivos
-function InventoryUI:drawPassiveSlot(x, y, slotIndex, item, player)
-    return InventoryEquipPanels.drawPassiveSlot(self, uiState, x, y, slotIndex, item, player)
 end
 
 -- Transferir item de pasivos a inventario principal

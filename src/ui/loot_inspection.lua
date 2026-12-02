@@ -127,7 +127,7 @@ function Inspection:keypressed(key)
     elseif target.room then
         Loot.getBox(self.run, target.room, target.index)
         MenuCamera.open('loot')
-        self.inspecting, self.message, self.drag = target, '', nil
+        self.inspecting, self.message, self.drag, self.pinnedItem = target, '', nil, nil
         if not target.drawWorld then self.run.lootRooms[target.room][target.index].opened = true end
     elseif not target.id then
         self.keyCollected = self:collectKey(target)

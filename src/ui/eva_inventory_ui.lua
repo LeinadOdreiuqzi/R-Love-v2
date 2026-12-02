@@ -69,33 +69,6 @@ function EVAInventoryUI:init()
     self:calculateLayout()
 end
 
--- Dibujar item EVA
-function EVAInventoryUI:drawEVAItem(x, y, size, item)
-    -- Delegar al método compartido del InventoryUI para unificar estilo y lógica
-    if InventoryUI and InventoryUI.drawItem then
-        InventoryUI:drawItem(x + 4, y + 4, size - 8, item)
-        return
-    end
-    
-    -- Fallback (en caso de que InventoryUI no exponga drawEVAItem)
-    local colors = evaUIState.colors
-    local itemWrapper = { data = item.data, quantity = item.quantity }
-    -- Mapear categoría a tipo EVA para obtener el color correcto
-    local categoryToEVAType = {
-        ["consumable"] = "consumable",
-        ["equipable"] = "tool",
-        ["material"] = "resource"
-    }
-    local evaType = categoryToEVAType[item.data.category] or "tool"
-    
-    local color = (InventoryUI and InventoryUI.getItemRarityColor and InventoryUI:getItemRarityColor(itemWrapper))
-                  or (colors.itemType[evaType]) or colors.itemType.tool
-    love.graphics.setColor(color)
-    love.graphics.rectangle("fill", x, y, size, size)
-    love.graphics.setColor(colors.border)
-    love.graphics.rectangle("fill", x+2, y+size-3, 6, 1)
-end
-
 -- Calcular layout de la UI EVA
 function EVAInventoryUI:calculateLayout()
     local screenWidth = love.graphics.getWidth()
@@ -152,6 +125,15 @@ function EVAInventoryUI:update(dt, evaPlayer)
     end
 end
 
+local function slotAt(mx,my,capacity)
+    local size = evaUIState.slotSize
+    local pitch = size+evaUIState.slotPadding
+    local dx = mx-evaUIState.layout.panelX-evaUIState.panelPadding
+    local dy = my-evaUIState.layout.panelY-25
+    local index = math.floor(dx/pitch)+1
+    if index>=1 and index<=capacity and dx%pitch<size and dy>=0 and dy<size then return index end
+end
+
 -- Renderizar UI EVA
 local function drawContents(self,evaPlayer)
     love.graphics.push()
@@ -166,19 +148,13 @@ local function drawContents(self,evaPlayer)
     end
     
     -- Dibujar panel de inventario EVA
-    self:drawEVAInventoryPanel(inventoryToDraw)
+    local mx,my = love.mouse.getPosition()
+    local hovered = not evaUIState.modal.isOpen and slotAt(mx,my,inventoryToDraw.maxSlots)
+    local entry = inventoryToDraw.items[hovered]
+    self:drawEVAInventoryPanel(inventoryToDraw,entry and hovered or evaUIState.selectedSlot)
     love.graphics.pop()
-    if not evaUIState.modal.isOpen then
-        local mx,my=love.mouse.getPosition()
-        local layout=evaUIState.layout
-        for i=1,inventoryToDraw.maxSlots do
-            local x=layout.panelX+evaUIState.panelPadding+(i-1)*(evaUIState.slotSize+evaUIState.slotPadding)
-            local y=layout.panelY+25
-            local entry=inventoryToDraw.items[i]
-            if entry and entry.data and mx>=x and mx<=x+evaUIState.slotSize and my>=y and my<=y+evaUIState.slotSize then
-                require('src.ui.combat_theme').tooltip(evaPlayer.ship or require('src.core.world').get('player'),entry.data,mx,my)
-            end
-        end
+    if entry and entry.data then
+        require('src.ui.combat_theme').tooltip(evaPlayer.ship or require('src.core.world').get('player'),entry.data,mx,my)
     end
 end
 
@@ -191,7 +167,7 @@ function EVAInventoryUI:draw(evaPlayer)
 end
 
 -- Dibujar panel de inventario EVA
-function EVAInventoryUI:drawEVAInventoryPanel(inventory)
+function EVAInventoryUI:drawEVAInventoryPanel(inventory,focused)
     local layout = evaUIState.layout
     local colors = evaUIState.colors
     local slotSize = evaUIState.slotSize
@@ -212,7 +188,7 @@ function EVAInventoryUI:drawEVAInventoryPanel(inventory)
         local x = startX + (i - 1) * (slotSize + padding)
         local y = startY
         
-        self:drawEVASlot(x, y, i, inventory.items[i])
+        self:drawEVASlot(x,y,i,inventory.items[i],focused==i)
     end
     
     -- Instrucciones
@@ -266,32 +242,19 @@ function EVAInventoryUI:drawModal()
 end
 
 -- Dibujar slot de inventario EVA
-function EVAInventoryUI:drawEVASlot(x, y, slotIndex, item)
-    local colors = evaUIState.colors
-    local slotSize = evaUIState.slotSize
-    
-    -- Determinar color del slot
-    local slotColor = colors.slotEmpty
+function EVAInventoryUI:drawEVASlot(x,y,index,item,focused)
+    local colors,size = evaUIState.colors,evaUIState.slotSize
     if item then
-        slotColor = colors.slotFilled
+        MenuTheme.itemSurface(x,y,size,size,InventoryUI:getItemRarityColor(item),focused)
+    else
+        love.graphics.setColor(colors.slotEmpty)
+        love.graphics.rectangle('fill',x,y,size,size)
     end
-    
-    -- Verificar si está seleccionado
-    if evaUIState.selectedSlot == slotIndex then
-        slotColor = colors.slotSelected
-    end
-    
-    -- Dibujar slot
-    love.graphics.setColor(slotColor)
-    love.graphics.rectangle("fill", x, y, slotSize, slotSize)
-    
-    -- Número del slot
     love.graphics.setColor(colors.text)
-    love.graphics.print(tostring(slotIndex), x + 2, y + 2)
-    
-    -- Dibujar item si existe (usando el dibujado compartido del InventoryUI)
+    love.graphics.print(tostring(index),x+2,y+2)
     if item then
-        self:drawEVAItem(x, y, slotSize, item)
+        InventoryUI:drawItem(x+4,y+4,size-8,item)
+        InventoryUI:drawStackCount(x,y,size,size,item)
     end
 end
 
@@ -322,15 +285,6 @@ function EVAInventoryUI:mousepressed(x, y, button, evaPlayer)
         return
     end
     
-    -- Verificar clic en slots
-    local layout = evaUIState.layout
-    local slotSize = evaUIState.slotSize
-    local padding = evaUIState.slotPadding
-    local panelPadding = evaUIState.panelPadding
-    
-    local startX = layout.panelX + panelPadding
-    local startY = layout.panelY + 25
-    
     -- Obtener compartimento EVA desde el sistema de inventario del ship
     local evaComp = nil
     if evaPlayer and evaPlayer.ship and evaPlayer.ship.inventory and evaPlayer.ship.inventory.getCompartment then
@@ -340,38 +294,26 @@ function EVAInventoryUI:mousepressed(x, y, button, evaPlayer)
     local inv = evaComp or (evaPlayer and evaPlayer.inventory) or nil
     local maxSlots = (inv and inv.maxSlots) or 3
     
-    for i = 1, maxSlots do
-        local slotX = startX + (i - 1) * (slotSize + padding)
-        local slotY = startY
-        
-        if x >= slotX and x <= slotX + slotSize and y >= slotY and y <= slotY + slotSize then
-            if button == 1 then -- Clic izquierdo
-                local hasItem = (inv and inv.items and inv.items[i])
-                -- Si se presiona Shift y hay item, transferir a nave
-                if (love.keyboard.isDown("lshift") or love.keyboard.isDown("rshift")) and hasItem then
-                    -- Verificar proximidad a la nave
-                    if not evaPlayer:canEnterShip() then
-                        print("[TRANSFER] Error: Debes estar cerca de la nave para transferir items")
-                        return
-                    end
-                    self:transferItemToShip(evaPlayer, i)
-                    return
-                end
-                evaUIState.selectedSlot = i
-            elseif button == 2 then -- Clic derecho en slot con item
-                local hasItem = (inv and inv.items and inv.items[i])
-                if hasItem then
-                    self:openModal(x, y, i)
-                end
-            end
-            break
+    if button~=1 and button~=2 then return end
+    local index = slotAt(x,y,maxSlots)
+    local item = inv and inv.items and inv.items[index]
+    evaUIState.selectedSlot = item and index or nil
+    if not item then return end
+    if button==2 then
+        self:openModal(x,y,index)
+    elseif love.keyboard.isDown("lshift") or love.keyboard.isDown("rshift") then
+        if not evaPlayer:canEnterShip() then
+            print("[TRANSFER] Error: Debes estar cerca de la nave para transferir items")
+            return
         end
+        if self:transferItemToShip(evaPlayer,index) then evaUIState.selectedSlot=nil end
     end
 end
 
 -- Abrir modal de opciones
 function EVAInventoryUI:openModal(x, y, slotIndex)
     evaUIState.modal.isOpen = true
+    evaUIState.selectedSlot = slotIndex
     evaUIState.modal.slotIndex = slotIndex
     local modal = evaUIState.modal
     modal.x,modal.y = MenuTheme.popupPosition(x,y,modal.width,modal.height,4)
