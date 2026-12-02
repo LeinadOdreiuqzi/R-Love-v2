@@ -1,4 +1,4 @@
--- Pixel silhouettes are drawn from the same masks in cargo, equipment and loot.
+-- Cargo, equipment and loot share the same item art.
 local masks = {
     kinetic = {"        ###", "   ###     ", " ##########", "###########", "## ###     ", "    ##     "},
     plasma = {"    ##  ## ", "   ########", " ###  ##  #", "###########", "##  ##  ## ", "    ##     "},
@@ -15,17 +15,39 @@ local masks = {
     generic = {"   #####   ", "  ##   ##  ", "  # ### #  ", "  # ### #  ", "  ##   ##  ", "   #####   "}
 }
 
-local hullKit = {"   #####   ", "  ##   ##  ", " ######### ", " ##  #  ## ", " ## ### ## ", " ##  #  ## ", " ######### "}
-local fuelTank = {"   ####    ", "   #  #    ", "  #######  ", "  ##   ##  ", "  ##  ###  ", "  ## ## #  ", "  #######  "}
-local supplies = {
-    repair_kit=hullKit, hull_kit_enhanced=hullKit, hull_kit_superior=hullKit,
-    salvaged_fuel=fuelTank, enhanced_fuel=fuelTank
+local spriteCells = {
+    repair_kit = 0, hull_kit_enhanced = 1, hull_kit_superior = 2,
+    salvaged_fuel = 3, enhanced_fuel = 4, eva_repair_kit = 5
 }
+local spriteSize = 128
+local atlas, quads
 
-local function draw(data, x, y, size)
+local function loadSprites()
+    atlas = love.graphics.newImage('assets/images/consumables.png', {mipmaps=true})
+    atlas:setFilter('nearest', 'nearest')
+    atlas:setMipmapFilter('nearest')
+    local width, height = atlas:getDimensions()
+    local columns = width / spriteSize
+    quads = {}
+    for id, cell in pairs(spriteCells) do
+        quads[id] = love.graphics.newQuad((cell%columns)*spriteSize, math.floor(cell/columns)*spriteSize,
+            spriteSize, spriteSize, width, height)
+    end
+end
+
+local function draw(data, x, y, size, tintSprite)
+    if spriteCells[data.id] then
+        if not atlas then loadSprites() end
+        local g = love.graphics
+        local r, green, b, alpha = g.getColor()
+        if not tintSprite then g.setColor(1, 1, 1, alpha) end
+        g.draw(atlas, quads[data.id], x, y, 0, size/spriteSize, size/spriteSize)
+        g.setColor(r, green, b, alpha)
+        return
+    end
     local kind = data.damageType or data.category
     if data.id == 'salvage_room_key' then kind = 'key' end
-    local mask = supplies[data.id] or masks[kind] or masks.generic
+    local mask = masks[kind] or masks.generic
     local pixel = math.max(0.1, size/16)
     if pixel >= 1 then pixel = math.floor(pixel) end
     local left = math.floor(x+(size-11*pixel)/2)

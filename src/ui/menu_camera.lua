@@ -98,7 +98,7 @@ function Camera.itemEcho(key,data,x,y,size)
     if old and strength > 0 and (old.x ~= x or old.y ~= y) then
         love.graphics.push('all')
         love.graphics.setColor(.56,1.0,.85,.22*strength)
-        drawGlyph(trail.data,old.x,old.y,old.size)
+        drawGlyph(trail.data,old.x,old.y,old.size,true)
         love.graphics.pop()
     end
     if data then trail[#trail+1] = {time=now,x=x,y=y,size=size} end

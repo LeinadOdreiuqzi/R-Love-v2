@@ -417,6 +417,9 @@ local function drawOffer(scene,b,hovered,echo,compact)
     local color=available and Menu.paper or Menu.muted
     fill(b.x,b.y,b.w,b.h,active and selectedTile or tile)
     Menu.ink(item.rarity.color,available and .95 or .38)
+    if item.category=='consumable' then
+        love.graphics.rectangle('fill',b.x+b.w-12,b.y+2,8,2)
+    end
     local stock=available and '×'..offer.remaining or 'Agotado'
     local price=offer.credits and (offer.credits..' cr') or 'Canje'
     if compact then
@@ -646,6 +649,7 @@ local function drawFootprint(item,owned,x,top,w,bottom)
         for c=0,columns-1 do fill(sx+c*pitch,sy+r*pitch,pitch-gutter,pitch-gutter,tile) end
     end
     local size=math.min(88,sw*1.45,sh*1.7)
+    if item.category=='consumable' then size=math.min(sw,sh) end
     Menu.ink(item.rarity.color)
     Glyph(item,sx+(sw-size)/2,sy+(sh-size)/2,size)
     Menu.mark(sx,sy,sw,sh,item.rarity.color)
