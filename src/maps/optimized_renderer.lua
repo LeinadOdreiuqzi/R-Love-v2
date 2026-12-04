@@ -3,11 +3,11 @@
 
 local OptimizedRenderer = {}
 local CoordinateSystem = require 'src.maps.coordinate_system'
-local TwinkleManager = require 'src.utils.twinkle_manager'
 local StarShader = require 'src.shaders.star_shader'
 local ShaderManager = require 'src.shaders.shader_manager'
 local BiomeSystem = require 'src.maps.biome_system'
 local MapConfig = require 'src.maps.config.map_config'
+local Parallax = require 'src.maps.star_parallax'
 
 -- Configuración del renderizador
 OptimizedRenderer.config = {
@@ -481,6 +481,17 @@ end
 function OptimizedRenderer.renderObjects(objects, objectType, camera, chunkX, chunkY, playerVelocity)
     if not objects or not camera then return 0 end
     
+    if objectType == "stars" then
+        local renderer = require 'src.maps.systems.map_renderer'
+        local bounds = {startX = chunkX, endX = chunkX, startY = chunkY, endY = chunkY}
+        local chunk = {stars = objects}
+        local count = renderer.drawEnhancedStars(bounds, camera, function() return chunk end, MapConfig.stars)
+        local stats = OptimizedRenderer.state.stats
+        stats.objectsRendered = stats.objectsRendered + count
+        stats.objectsCulled = stats.objectsCulled + #objects - count
+        return count
+    end
+
     local renderedCount = 0
     local culledCount = 0
     playerVelocity = playerVelocity or {x = 0, y = 0}
@@ -509,12 +520,6 @@ function OptimizedRenderer.renderObjects(objects, objectType, camera, chunkX, ch
         local worldX = baseX + (obj.x or 0) * ws
         local worldY = baseY + (obj.y or 0) * ws
         
-        -- NUEVO: Calcular prioridad direccional
-        local directionalPriority = 1.0
-        if objectType == "stars" then
-            directionalPriority = OptimizedRenderer.calculateDirectionalPriority(worldX, worldY, camera, playerVelocity)
-        end
-        
         -- Frustum culling inteligente (usar tamaño escalado)
         local objSize = ((obj.size or 10)) * ws
         if OptimizedRenderer.isObjectVisible(worldX, worldY, objSize, camera, obj) then
@@ -522,7 +527,7 @@ function OptimizedRenderer.renderObjects(objects, objectType, camera, chunkX, ch
             -- Las nebulosas no usan LOD - se renderizan siempre con calidad completa
             if objectType == "nebulae" then
                 obj.lodLevel = 0  -- Siempre LOD 0 para estadísticas
-                obj.directionalPriority = directionalPriority
+                obj.directionalPriority = 1
                 OptimizedRenderer.renderSingleObject(obj, objectType, worldX, worldY, 0, camera)
                 renderedCount = renderedCount + 1
                 
@@ -533,26 +538,11 @@ function OptimizedRenderer.renderObjects(objects, objectType, camera, chunkX, ch
                 -- Calcular LOD inteligente para otros objetos
                 local lodLevel = OptimizedRenderer.calculateLOD(worldX, worldY, camera, obj)
                 obj.lodLevel = lodLevel  -- Guardar para estadísticas
-                obj.directionalPriority = directionalPriority -- Guardar prioridad
+                obj.directionalPriority = 1 -- Guardar prioridad
                 
-                -- MEJORADO: No saltear estrellas importantes en LOD 3
-                local shouldRender = true
-                if lodLevel >= 3 and objectType == "stars" then
-                    local importance = OptimizedRenderer.calculateStarImportance(obj)
-                    -- Solo saltear si la importancia es muy baja
-                    if importance < 2.0 then
-                        shouldRender = false
-                    end
-                end
-                
-                if shouldRender then
-                    -- Renderizar según el tipo y LOD
-                    OptimizedRenderer.renderSingleObject(obj, objectType, worldX, worldY, lodLevel, camera)
-                    renderedCount = renderedCount + 1
-                else
-                    culledCount = culledCount + 1
-                end
-                
+                OptimizedRenderer.renderSingleObject(obj, objectType, worldX, worldY, lodLevel, camera)
+                renderedCount = renderedCount + 1
+
                 -- Actualizar estadísticas de LOD
                 OptimizedRenderer.state.stats.lodDistribution[lodLevel] = 
                     (OptimizedRenderer.state.stats.lodDistribution[lodLevel] or 0) + 1
@@ -612,7 +602,10 @@ function OptimizedRenderer.renderSingleObject(obj, objectType, worldX, worldY, l
     
     -- Renderizar según tipo usando batching mejorado
     if objectType == "stars" then
-        OptimizedRenderer.renderStarBatched(obj, renderX, renderY, renderSize, lodLevel)
+        local parallax = Parallax.localFactor(obj)
+        local x = (relX - camRelX) * zoom * parallax + love.graphics.getWidth() / 2
+        local y = (relY - camRelY) * zoom * parallax + love.graphics.getHeight() / 2
+        OptimizedRenderer.renderStarBatched(obj, x, y, (obj.size or 1) * ws * zoom, lodLevel)
     elseif objectType == "nebulae" then
         -- Las nebulosas no usan LOD - siempre calidad completa
         local nebulaSize = (obj.size or 10) * ws * camera.zoom  -- Sin detailLevel
@@ -628,71 +621,8 @@ end
 
 -- Renderizar estrella con batching mejorado y optimizado para zoom alto
 function OptimizedRenderer.renderStarBatched(star, x, y, size, lodLevel)
-    -- Optimización para zoom alto
-    local camera = OptimizedRenderer.state.camera
-    local zoom = camera and camera.zoom or 1.0
-    
-    -- Culling consistente para todos los niveles de zoom
-    if not OptimizedRenderer.isOnScreen(x, y, size, camera) then
-        return -- Saltear estrellas no visibles
-    end
-    
-    -- NUEVA OPTIMIZACIÓN: Cache de twinkle para zoom alto (reduce parpadeo)
-    if zoom > 1.2 then
-        -- Reducir frecuencia de actualización del twinkle en zoom alto
-        local frameCount = OptimizedRenderer.state.stats.frameCount or 0
-        if not star._twinkleCache or frameCount % 8 == 0 then -- Reducido de 4 a 8 frames
-            local time = love.timer.getTime()
-            -- Twinkle precomputado compartido: tablas por tipo y fase con cache por banda temporal
-            local TwinkleManager = TwinkleManager or require 'src.utils.twinkle_manager'
-            TwinkleManager.update(time, zoom)
-            local phaseBin = TwinkleManager.phaseBin(star.twinkle or 0)
-            star._twinkleCache = TwinkleManager.getTwinkle(star.type or 1, phaseBin)
-            star._lastTwinkleUpdate = frameCount
-        end
-        -- Hacer que el parpadeo se vea más lento con mayor zoom
-        if star._twinkleCache then
-            local sizeCompensation = math.min(size / 3.0, 1.0) -- Normalizar tamaño a 0-1
-            local zoomSlowdown = math.max(0.2, 1.0 / math.sqrt(zoom)) -- Ralentizar más con mayor zoom
-            local intensityReduction = 1.0 - (1.0 - sizeCompensation) * 0.6 -- Reducir hasta 60%
-            
-            -- Aplicar tanto reducción de intensidad como ralentización por zoom
-            star._twinkleCache = star._twinkleCache * intensityReduction * zoomSlowdown
-        end
-    end
-    
-    -- Ajuste de LOD más agresivo en zoom alto
-    if zoom > 1.5 and lodLevel < 3 then
-        lodLevel = lodLevel + 1
-    end
-    
-    -- Filtrado mejorado para zoom alto con preservación visual
-    if lodLevel >= 3 then
-        local importance = OptimizedRenderer.calculateStarImportance(star)
-        -- En zoom alto, ser más selectivo pero mantener estrellas brillantes
-        local importanceThreshold = zoom > 1.8 and 3.0 or (zoom > 1.5 and 2.5 or 2.0)
-        if importance < importanceThreshold then
-            return -- Saltear estrellas menos importantes en zoom alto
-        end
-        -- Estrellas importantes mantienen tamaño mínimo visible escalado por zoom
-        local minSize = zoom > 2.0 and 2.5 or (zoom > 1.5 and 2.0 or 1.5)
-        size = math.max(size * 0.7, minSize) -- Tamaño mínimo escalado para mejor visibilidad
-    end
-    
-    -- OPTIMIZACIÓN: Incrementar contador de batch
-    OptimizedRenderer.config.batching.currentBatchCount = OptimizedRenderer.config.batching.currentBatchCount + 1
-    
-    -- Batching simplificado sin optimizaciones adaptativas
-    
-    local batch = OptimizedRenderer.state.batches.stars
-    if not batch then
-        -- Fallback a renderizado individual
-        OptimizedRenderer.renderStar(star, x, y, size, lodLevel)
-        return
-    end
-    
-    -- Usar lógica existente de StarShader con batching
-    OptimizedRenderer.renderStarHighDetail(star, x, y, size)
+    local renderer = require 'src.maps.systems.map_renderer'
+    renderer.drawAdvancedStar(star, x, y, nil, MapConfig.stars, nil, false, size / math.max(0.001, star.size or 1))
 end
 
 -- Renderizar asteroide con batching (optimizado para zoom alto)

@@ -23,12 +23,12 @@ MapConfig.biomeFootprint = {
 -- Configuración de estrellas
 MapConfig.stars = {
     maxStarsPerFrame = 6000,
-    parallaxStrength = 0.15,
     twinkleEnabled = true,
     enhancedEffects = true,
-    sizeScaleGlobal = 0.9,
+    sizeScaleGlobal = 0.74,
+    catalogueFraction = 0.68, -- Selección fija de estrellas por semilla y chunk.
+    groupChance = 0.30, -- Una oportunidad por región de 2 × 2 chunks.
     useInstancedShader = true,
-    instancedSizeScale = 2.5,
     -- Configuración de twinkle/pulse (bins y velocidades por tipo)
     twinkle = {
         phaseBins = 32,
@@ -38,60 +38,31 @@ MapConfig.stars = {
     },
     -- Objetivo de tiempo por frame para ajustar presupuesto dinámicamente
     targetFrameTime = 0.0167,
-    budgetMin = 1000,
     budgetMax = 20000,
     budgetIncreaseFactor = 1.05,
     budgetDecreaseFactor = 0.90,
-    -- Capas profundas ajustadas (removiendo niveles menos profundos para la nueva capa intermedia)
-    deepLayers = {
-        -- Solo mantener las capas más profundas
-        { threshold = 0.92,  parallaxScale = 0.04, sizeScale = 0.35 }, -- Ajustado
-        { threshold = 0.96,  parallaxScale = 0.06, sizeScale = 0.45 }, -- Ajustado
-        { threshold = 0.98,  parallaxScale = 0.08, sizeScale = 0.60 }  -- Ajustado
-    },
-    -- Configuración para estrellas intermedias (reemplazando capa cercana)
+    -- Los planos comparten el mundo y conservan su propia velocidad aparente.
     smallStars = {
-        -- Capa 1: Estrellas intermedias pequeñas (reemplaza estrellas cercanas pequeñas)
         layer1 = {
-            showBelowZoom = 2.2,        -- Aumentado para evitar corte en zoom máximo
-            showAboveZoom = 0.2,        -- Límite inferior más bajo
-            densityPerPixel = 0.00008,  -- Aumentada la densidad
-            maxCount = 500,             -- Aumentado de 300 a 500
-            sizeMin = 3.0,              -- Aumentado de 2.0 a 3.0 (más visibles)
-            sizeMax = 5.0,              -- Aumentado de 3.5 a 5.0
-            alphaMin = 0.4,             -- Aumentado para mejor visibilidad
-            alphaMax = 0.8,             -- Aumentado para mejor visibilidad
-            parallaxScale = 0.015,      -- Ligeramente aumentado
-            depthRange = { min = 0.60, max = 0.80 },  -- Ajustado para capa cercana
-            useShaders = true
+            showBelowZoom = 2.2, showAboveZoom = 0.2, fadeRange = 0.22,
+            densityPerPixel = 0.000040, maxCount = 260,
+            sizeMin = 2.6, sizeMax = 3.8, alphaMin = 0.27, alphaMax = 0.53,
+            twinkleAmplitude = 0.045, parallaxScale = 0.0525, zoomResponse = 0.10,
+            depthRange = {min = 0.60, max = 0.80}, useShaders = true
         },
-        -- Capa 2: Estrellas intermedias medianas (reemplaza estrellas cercanas medianas)
         layer2 = {
-            showBelowZoom = 2.0,        -- Aumentado para mayor visibilidad
-            showAboveZoom = 0.3,        -- Límite inferior ajustado
-            fadeRange = 0.25,           -- NUEVO: Rango de transición suave
-            densityPerPixel = 0.00006,  -- Aumentada la densidad
-            maxCount = 350,             -- Aumentado de 200 a 350
-            sizeMin = 4.0,              -- Aumentado de 2.5 a 4.0 (más visibles)
-            sizeMax = 6.5,              -- Aumentado de 4.0 a 6.5
-            alphaMin = 0.6,             -- Aumentado para mejor visibilidad
-            alphaMax = 0.9,             -- Aumentado para mejor visibilidad
-            parallaxScale = 0.025,      -- Aumentado para efecto parallax más notorio
-            depthRange = { min = 0.75, max = 0.90 },  -- Ajustado para capa cercana
-            useShaders = true
+            showBelowZoom = 2.0, showAboveZoom = 0.3, fadeRange = 0.25,
+            densityPerPixel = 0.000018, maxCount = 140,
+            sizeMin = 3.6, sizeMax = 5.2, alphaMin = 0.34, alphaMax = 0.67,
+            twinkleAmplitude = 0.065, parallaxScale = 0.112, zoomResponse = 0.18,
+            depthRange = {min = 0.75, max = 0.90}, useShaders = true
         }
     },
-    -- Configuración específica para microestrellas
     microStars = {
-        showBelowZoom = 1.2,        -- Aumentado para evitar corte abrupto en zoom alto
-        fadeRange = 0.3,            -- NUEVO: Rango de transición suave
-        densityPerPixel = 0.00018,
-        maxCount = 1000,
-        sizeMin = 0.5,
-        sizeMax = 1.2,
-        alphaMin = 0.20,
-        alphaMax = 0.55,
-        parallaxScale = 0.005
+        showBelowZoom = 2.5, fadeRange = 0.3,
+        densityPerPixel = 0.000092, maxCount = 600,
+        sizeMin = 0.8, sizeMax = 1.2, alphaMin = 0.18, alphaMax = 0.40,
+        parallaxScale = 0.0105, zoomResponse = 0.04
     }
 }
 
@@ -131,12 +102,12 @@ MapConfig.colors = {
         {0.8, 0.6, 0.2, 0.3}, {0.2, 0.8, 0.2, 0.3}
     },
     stars = {
-        {1.0, 0.9, 0.8, 0.9},   -- Blanco cálido
-        {0.8, 0.9, 1.0, 0.9},   -- Azul claro
-        {1.0, 0.8, 0.6, 0.9},   -- Naranja
-        {0.9, 0.7, 1.0, 0.9},   -- Púrpura claro
-        {0.7, 1.0, 0.8, 0.9},   -- Verde claro
-        {1.0, 0.7, 0.7, 0.9}    -- Rojo claro
+        {1.00, 0.87, 0.66, 0.92}, -- Marfil
+        {0.57, 0.78, 1.00, 0.92}, -- Azul
+        {1.00, 0.66, 0.35, 0.92}, -- Ámbar
+        {0.80, 0.58, 1.00, 0.92}, -- Violeta
+        {0.52, 0.95, 0.80, 0.92}, -- Menta
+        {1.00, 0.55, 0.51, 0.92}  -- Coral
     },
     biomeFeatures = {
         ancient = {0.3, 0.7, 0.5, 0.8},

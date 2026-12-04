@@ -8,6 +8,8 @@ local outerColor = {}
 local embeddedFrame = {0,0,0,0}
 local noSource = {0,0,0,0}
 local hadSource
+local hadReflector
+local reflector = {0, 0, 0, 0}
 local lastRegion
 
 -- La exposición se aplica una vez al conjunto de nubes, a resolución del destino.
@@ -56,6 +58,7 @@ function Volume.begin(shader, view)
     shader:send("u_materialView", view or 0)
     lastRegion = nil
     hadSource = nil
+    hadReflector = nil
 end
 
 function Volume.setCloud(shader, region, x, y, nebula, balance)
@@ -83,6 +86,16 @@ function Volume.setCloud(shader, region, x, y, nebula, balance)
         shader:send("u_embeddedLight", noSource)
     end
     hadSource = star ~= nil
+    local nearby = nebula.stellarLight
+    if nearby then
+        reflector[1], reflector[2] = nearby.u, nearby.v
+        reflector[3], reflector[4] = aspect / 0.28, 1 / (aspect * 0.28)
+        shader:send("u_reflector", reflector)
+        shader:send("u_reflectorTint", nearby.color)
+    elseif hadReflector ~= false then
+        shader:send("u_reflector", noSource)
+    end
+    hadReflector = nearby ~= nil
     shader:send("u_structure", unpack(structure))
 end
 

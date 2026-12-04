@@ -9,6 +9,7 @@ local ColorHarmony = require 'src.utils.color_harmony'
 local NebulaMaterial = require 'src.maps.nebula_material'
 local NebulaShape = require 'src.maps.nebula_shape'
 local SeedSystem = require 'src.utils.seed_system'
+local StarCatalogue = require 'src.maps.star_catalogue'
 
 MapGenerator.debugLogs = false
 
@@ -22,6 +23,7 @@ end
 
 -- Generación mínima para chunks de subnivel (esqueleto)
 function MapGenerator.generateSubLevelChunk(chunkX, chunkY, cfg, rng)
+    cfg = cfg or {}
     -- Limitar generación a los límites del subnivel
     do
         local sizePixels = MapConfig.chunk.size * MapConfig.chunk.tileSize
@@ -83,7 +85,8 @@ function MapGenerator.generateSubLevelChunk(chunkX, chunkY, cfg, rng)
 
     -- Esqueleto: generar unas pocas estrellas para visualización
     local densities = MapConfig.density or { stars = 0.1 }
-    MapGenerator.generateBalancedStars(chunk, chunkX, chunkY, densities, rng or SeedSystem.makeRNG(0))
+    local starSeed = string.format("%d:%d:%d", cfg.numericSeed or 0, chunkX, chunkY)
+    MapGenerator.generateBalancedStars(chunk, chunkX, chunkY, densities, rng or SeedSystem.makeRNG(starSeed), nil, cfg.numericSeed or 0)
 
     return chunk
 end
@@ -561,100 +564,120 @@ function MapGenerator.generateBalancedSpecialObjects(chunk, chunkX, chunkY, dens
     end
 end
 
--- Generar estrellas balanceadas
-function MapGenerator.generateBalancedStars(chunk, chunkX, chunkY, densities, rng, checkpoint)
-    local stars = {}
-    local starDensity = densities.stars or MapConfig.density.stars
-    local BT = BiomeSystem.BiomeType
-    local factorByBiome = {1.8, 1.5, 1.2, 1.3, 2.0, 1.3}
-    local capStars = MapConfig.spawn.caps.stars_per_chunk_max
-    local sectorsPerSide = 5
-    local sectorSize = MapConfig.chunk.size * MapConfig.chunk.tileSize / sectorsPerSide
+local sectorsPerSide = 5
+local sectorSize = MapConfig.chunk.size * MapConfig.chunk.tileSize / sectorsPerSide
+local factorByBiome = {1.8, 1.5, 1.2, 1.3, 2.0, 1.3}
+local starConfigs = {
+    [1] = {minS = 1, maxS = 2,  minD = 0.85, maxD = 0.95},
+    [2] = {minS = 2, maxS = 3,  minD = 0.70, maxD = 0.85},
+    [3] = {minS = 3, maxS = 4,  minD = 0.50, maxD = 0.70},
+    [4] = {minS = 3, maxS = 5,  minD = 0.30, maxD = 0.50},
+    [5] = {minS = 4, maxS = 6,  minD = 0.15, maxD = 0.30},
+    [6] = {minS = 5, maxS = 8,  minD = 0.05, maxD = 0.15}
+}
+
+local function sectorEnvironment(cx, cy)
+    local blend = BiomeSystem.sampleBiomeBlend(cx, cy)
+    local params = BiomeSystem.generateSpaceParameters(cx, cy, true)
+    local density = BiomeSystem.modifyDensitiesBlended(MapConfig.density, blend, cx, cy, params).stars
+    local factor = 0
+    for t, weight in ipairs(blend.weights) do factor = factor + weight * factorByBiome[t] end
+    return blend.biomeA, density, factor
+end
+
+local function populateStarSector(stars, sectorX, sectorY, localBiome, density, factor, rng)
     local colors = MapConfig.colors.stars
     local colorCount = #colors
-    local starConfigs = {
-        [1] = {minS = 1, maxS = 2,  minD = 0.85, maxD = 0.95},
-        [2] = {minS = 2, maxS = 3,  minD = 0.70, maxD = 0.85},
-        [3] = {minS = 3, maxS = 4,  minD = 0.50, maxD = 0.70},
-        [4] = {minS = 3, maxS = 5,  minD = 0.30, maxD = 0.50},
-        [5] = {minS = 4, maxS = 6,  minD = 0.15, maxD = 0.30},
-        [6] = {minS = 5, maxS = 8,  minD = 0.05, maxD = 0.15}
-    }
-    
+    local capStars = MapConfig.spawn.caps.stars_per_chunk_max
+    local expected = math.floor(MapConfig.chunk.size^2 * density * 0.2) * factor
+    local desired = _scaledCount(math.floor(expected + 0.5), capStars)
+    local sectorStars = math.ceil(desired / (sectorsPerSide * sectorsPerSide))
+    if rng:random() < 0.3 then
+        sectorStars = sectorStars + rng:randomInt(1, 3)
+    end
+    for i = 1, sectorStars do
+        -- Antes: usábamos 0.1..0.9 del sector, dejando un margen vacío en el borde del chunk
+        -- Ahora: rango completo 0..1 del sector para continuidad entre chunks
+        local x = sectorX * sectorSize + rng:randomRange(0, sectorSize)
+        local y = sectorY * sectorSize + rng:randomRange(0, sectorSize)
+
+        local roll = rng:randomInt(1, 100)
+        local starType =
+              (roll <= 30) and 1
+           or (roll <= 50) and 2
+           or (roll <= 65) and 3
+           or (roll <= 80) and 4
+           or (roll <= 92) and 5
+           or 6
+
+        if localBiome == BiomeSystem.BiomeType.DEEP_SPACE and rng:random() < 0.25 then
+            starType = math.min(6, starType + 1)
+        end
+
+        local cfg = starConfigs[starType]
+        local size = rng:randomRange(cfg.minS, cfg.maxS)
+        local depth = cfg.minD + rng:random() * (cfg.maxD - cfg.minD)
+
+        local rpick = rng:random()
+        local brightness
+        if rpick < 0.15 then
+            brightness = 1.3 + rng:random() * 0.5
+        elseif rpick < 0.55 then
+            brightness = 0.9 + rng:random() * 0.3
+        else
+            brightness = 0.7 + rng:random() * 0.2
+        end
+        if starType == 4 then brightness = brightness * 1.15 end
+        brightness = math.min(brightness, 2.0)
+
+        local star = {
+            x = x + (rng:random() - 0.5) * 0.4,
+            y = y + (rng:random() - 0.5) * 0.4,
+            size = size,
+            type = starType,
+            color = colors[rng:randomInt(1, colorCount)],
+            twinkle = rng:random() * math.pi * 2,
+            twinkleSpeed = rng:randomRange(0.5, 3.0),
+            depth = depth,
+            brightness = brightness,
+            pulsePhase = rng:random() * math.pi * 2,
+            biomeType = localBiome
+        }
+        table.insert(stars, star)
+    end
+end
+
+-- Sólo material estelar. Consultar una celda del cielo nunca carga tiles ni entidades.
+MapGenerator.skyCellSize = sectorSize * MapConfig.chunk.worldScale
+function MapGenerator.generateSkyCell(x, y, seed)
+    local biome, density, factor = sectorEnvironment((x + 0.5) / sectorsPerSide, (y + 0.5) / sectorsPerSide)
+    local rng = SeedSystem.makeRNG(string.format("sky:%d:%d:%d", seed, x, y))
+    local stars, planes = {}, {{}, {}, {}, {}, {}, {}}
+    populateStarSector(stars, 0, 0, biome, density, factor, rng)
+    for _, star in ipairs(stars) do
+        local plane = planes[star.type]
+        plane[#plane + 1] = star
+    end
+    return planes
+end
+
+function MapGenerator.generateBalancedStars(chunk, chunkX, chunkY, densities, rng, checkpoint, worldSeed)
+    local stars = {}
     for sectorY = 0, sectorsPerSide - 1 do
         if checkpoint then checkpoint() end
         for sectorX = 0, sectorsPerSide - 1 do
-            local localBiome = chunk.biome.type
-            local density, factor = starDensity, factorByBiome[localBiome] or 1.3
+            local biome = chunk.biome.type
+            local density, factor = densities.stars or MapConfig.density.stars, factorByBiome[biome] or 1.3
             if chunk.biomeBlend then
-                local cx = chunkX + (sectorX + 0.5) / sectorsPerSide
-                local cy = chunkY + (sectorY + 0.5) / sectorsPerSide
-                local blend = BiomeSystem.sampleBiomeBlend(cx, cy)
-                local params = BiomeSystem.generateSpaceParameters(cx, cy, true)
-                density = BiomeSystem.modifyDensitiesBlended(MapConfig.density, blend, cx, cy, params).stars
-                localBiome, factor = blend.biomeA, 0
-                for t, weight in ipairs(blend.weights) do factor = factor + weight * factorByBiome[t] end
+                biome, density, factor = sectorEnvironment(chunkX + (sectorX + 0.5) / sectorsPerSide,
+                    chunkY + (sectorY + 0.5) / sectorsPerSide)
             end
-            local expected = math.floor(MapConfig.chunk.size^2 * density * 0.2) * factor
-            local desired = _scaledCount(math.floor(expected + 0.5), capStars)
-            local sectorStars = math.ceil(desired / (sectorsPerSide * sectorsPerSide))
-            if rng:random() < 0.3 then
-                sectorStars = sectorStars + rng:randomInt(1, 3)
-            end
-            
-            for i = 1, sectorStars do
-                -- Antes: usábamos 0.1..0.9 del sector, dejando un margen vacío en el borde del chunk
-                -- Ahora: rango completo 0..1 del sector para continuidad entre chunks
-                local x = sectorX * sectorSize + rng:randomRange(0, sectorSize)
-                local y = sectorY * sectorSize + rng:randomRange(0, sectorSize)
-                
-                local roll = rng:randomInt(1, 100)
-                local starType =
-                      (roll <= 30) and 1
-                   or (roll <= 50) and 2
-                   or (roll <= 65) and 3
-                   or (roll <= 80) and 4
-                   or (roll <= 92) and 5
-                   or 6
-                
-                if localBiome == BiomeSystem.BiomeType.DEEP_SPACE and rng:random() < 0.25 then
-                    starType = math.min(6, starType + 1)
-                end
-                
-                local cfg = starConfigs[starType]
-                local size = rng:randomRange(cfg.minS, cfg.maxS)
-                local depth = cfg.minD + rng:random() * (cfg.maxD - cfg.minD)
-                
-                local rpick = rng:random()
-                local brightness
-                if rpick < 0.15 then
-                    brightness = 1.3 + rng:random() * 0.5
-                elseif rpick < 0.55 then
-                    brightness = 0.9 + rng:random() * 0.3
-                else
-                    brightness = 0.7 + rng:random() * 0.2
-                end
-                if starType == 4 then brightness = brightness * 1.15 end
-                brightness = math.min(brightness, 2.0)
-                
-                local star = {
-                    x = x + (rng:random() - 0.5) * 0.4,
-                    y = y + (rng:random() - 0.5) * 0.4,
-                    size = size,
-                    type = starType,
-                    color = colors[rng:randomInt(1, colorCount)],
-                    twinkle = rng:random() * math.pi * 2,
-                    twinkleSpeed = rng:randomRange(0.5, 3.0),
-                    depth = depth,
-                    brightness = brightness,
-                    pulsePhase = rng:random() * math.pi * 2,
-                    biomeType = localBiome
-                }
-                table.insert(stars, star)
-            end
+            populateStarSector(stars, sectorX, sectorY, biome, density, factor, rng)
         end
     end
-    
+
+    StarCatalogue.compose(stars, chunk.objects.nebulae, chunkX, chunkY,
+        worldSeed or BiomeSystem.numericSeed or 0)
     chunk.objects.stars = stars
 end
 
@@ -663,8 +686,7 @@ function MapGenerator.generateChunk(chunkX, chunkY, checkpoint)
     -- Despachar a modo subnivel si está activo
     if MapGenerator.subLevelMode and MapGenerator.subLevelMode.active then
         local cfg = MapGenerator.subLevelMode.config or {}
-        local rng = SeedSystem.makeRNG(cfg.numericSeed or 0)
-        return MapGenerator.generateSubLevelChunk(chunkX, chunkY, cfg, rng)
+        return MapGenerator.generateSubLevelChunk(chunkX, chunkY, cfg)
     end
     local chunk = {
         x = chunkX,

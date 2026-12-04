@@ -96,6 +96,8 @@ local nebulaShaderCode = [[
     }
     
     extern float u_volumeLight;
+    extern vec4 u_reflector;
+    extern vec4 u_reflectorTint;
     extern vec4 u_regionLight; // XY en coordenadas locales, ZW en radios de iluminación
     extern vec4 u_embeddedLight; // ZW son cero si sólo ilumina la región
     extern vec4 u_gasBand;
@@ -454,6 +456,11 @@ local nebulaShaderCode = [[
             }
             vec3 radiance = u_brightness*(gasLight + continuum*ionized
                                        + knotLight*ivory);
+            if (u_reflector.z > 0.0) {
+                vec2 offset = (uv - u_reflector.xy) * u_reflector.zw;
+                float incidentStar = exp2(-dot(offset, offset));
+                radiance += u_brightness * u_reflectorTint.rgb * incidentStar * (.42*bands.b + .15*bands.r + .25*thinLight);
+            }
             if (u_materialView != 0) {
                 float signal = bands.r+thinLight;
                 if (u_materialView == 2) signal = 2.0*bands.g;

@@ -165,6 +165,7 @@ function SubLevelScene:update(dt)
     local player = World.get('player')
 
     -- Actualizar fondo galáctico y estrellas profundas
+    require('src.utils.twinkle_manager').advance(dt, camera and camera.zoom or 1)
     local BackgroundManager = require 'src.shaders.background_manager'
     if BackgroundManager and BackgroundManager.update and camera then
         local cfg = self.config or (SubLevelManager and SubLevelManager.state and SubLevelManager.state.current)

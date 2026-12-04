@@ -3,7 +3,10 @@
 -- Basado en starfield.glsl, mismo layout, sin bucle global.
 
 local StarfieldInstanced = {}
+local TwinkleManager = require 'src.utils.twinkle_manager'
 
+local StarProfile = require 'src.shaders.star_profile'
+local Parallax = require 'src.maps.star_parallax'
 local shader
 local whiteImage
 local _batchActive = false
@@ -102,24 +105,21 @@ extern vec2   u_camera;
 extern number u_zoom;
 extern number u_worldScale;
 extern vec2   u_viewportSize;
-extern number u_time;
 extern number u_parallaxStrength;
-extern number u_twinkleEnabled;   // 0.0 / 1.0
+extern number u_planeFactors[6];
 extern number u_enhancedEffects;  // 0.0 / 1.0
 
 extern number aStarIndex;         // índice de estrella a procesar
 
 // NUEVO: Modo override (para dibujar una única estrella con datos enviados por uniform)
 // u_o_d0: (screenX, screenY, screenRadiusPx, type)    cuando u_o_screenSpace > 0.5
-// u_o_d1: (depth, brightness, twinklePhase, twinkleSpeed)
+// u_o_d1: (depth, brightness, twinkleIntensity, pulseIntensity)
 // u_o_d2: (r, g, b, a)
-// u_o_d3: (pulsePhase, _, _, _)
 extern number u_override;         // 1.0 activa override por-uniform
 extern number u_o_screenSpace;    // 1.0 indica que u_o_d0.xy son coords de pantalla y u_o_d0.z es radio en px
 extern vec4   u_o_d0;
 extern vec4   u_o_d1;
 extern vec4   u_o_d2;
-extern vec4   u_o_d3;
 
 // Helpers de muestreo del buffer (coords en texel -> coords normalizadas)
 vec2 texelCoord(int x, int y, vec2 size) {
@@ -140,294 +140,25 @@ void readStar(int idx,
     d2 = Texel(u_starData, texelCoord(x, y2, u_dataTexSize));
 }
 
-// Parallax consistente con el renderer (relativo a cámara, inmune a distancias infinitas)
-vec2 applyParallax(vec2 baseWorld, vec2 camera, float depth, float parallaxStrength) {
-    float depthFactor = 1.0 - depth;
-    vec2 rel = baseWorld - camera;
-    return camera + rel * (1.0 + depthFactor * parallaxStrength);
-}
-
-// Mundo -> Pantalla como en isObjectVisible
-vec2 worldToScreen(vec2 world, vec2 camera, float zoom, vec2 viewport) {
-    return (world - camera) * zoom + viewport * 0.5;
-}
-
-// Halo suave (intenso cerca del radio, cae hacia fuera)
-float haloFalloff(float dist, float radius, float softness) {
-    float inner = radius;
-    float outer = radius * (1.0 + softness);
-    float t = smoothstep(inner, outer, dist);
-    return 1.0 - t;
-}
-
-// Disco sólido con borde suave
-float circleFill(float dist, float radius) {
-    float edge = 1.0;
-    float t = smoothstep(max(0.0, radius - edge), radius, dist);
-    return 1.0 - t;
-}
-
-// Flare tipo cruz mejorado (para type 4) - más nítido y brillante
-float crossFlare(vec2 p, vec2 center, float width, float intensity) {
-    vec2 d = abs(p - center);
-    // Flares más nítidos con mejor falloff
-    float flareH = exp(-pow(d.y / (width * 0.8), 1.8)) * exp(-d.x * 0.03);
-    float flareV = exp(-pow(d.x / (width * 0.8), 1.8)) * exp(-d.y * 0.03);
-    return (flareH + flareV) * intensity * 1.4; // Aumentar brillo
-}
-
-// OPTIMIZADO: Flare de 6 puntas sin loop (para type 5)
-float sixPointFlare(vec2 p, vec2 center, float width, float intensity) {
-    vec2 d = p - center;
-    float angle = atan(d.y, d.x);
-    float dist = length(d);
-    
-    // Usar función trigonométrica para crear 6 rayos sin loop
-    float rayPattern = abs(sin(angle * 3.0)); // Crea 6 picos por revolución
-    float radialFalloff = exp(-dist / (width * 1.2));
-    float angularSharpness = pow(rayPattern, 4.0); // Hacer rayos más nítidos
-    
-    return angularSharpness * radialFalloff * intensity * 1.2;
-}
-
-// Nuevo: Efecto diamante sutil (para type 3)
-float diamondFlare(vec2 p, vec2 center, float width, float intensity) {
-    vec2 d = abs(p - center);
-    // Distancia Manhattan para crear forma de diamante
-    float manhattanDist = d.x + d.y;
-    // Crear patrón de diamante con falloff suave
-    float diamond = exp(-pow(manhattanDist / (width * 0.8), 1.5));
-    // Agregar un poco de variación angular para más interés visual
-    float angle = atan(d.y, d.x);
-    float angleVar = 1.0 + 0.1 * sin(angle * 4.0);
-    return diamond * intensity * angleVar * 0.7;
-}
-
-// Sistema de colores equilibrado y armónico
-float baseProfile(float dist, float radius) {
-    // Perfil gaussiano suave, agradable
-    float x = clamp(dist / max(1.0, radius), 0.0, 1.0);
-    return exp(-pow(x, 2.2));
-}
-
-vec3 desaturate(vec3 color, float amount) {
-    float g = dot(color, vec3(0.299, 0.587, 0.114));
-    return mix(color, vec3(g), clamp(amount, 0.0, 1.0));
-}
-
-// Sistema de colores mejorado para evitar blancos cegadores
-vec3 enhanceColor(vec3 base, float intensity) {
-    // Aumentar saturación y brillo sin llegar al blanco puro
-    vec3 enhanced = base * intensity;
-    // Limitar componentes individuales para evitar blancos absolutos
-    enhanced = min(enhanced, vec3(0.95));
-    // Aumentar saturación ligeramente
-    float luminance = dot(enhanced, vec3(0.299, 0.587, 0.114));
-    enhanced = mix(vec3(luminance), enhanced, 1.15);
-    return enhanced;
-}
-
-vec3 coreTint(vec3 base, float brightness) {
-    // Núcleo más cálido y saturado, evitando blancos puros
-    vec3 warmTint = mix(base, vec3(1.0, 0.9, 0.8), 0.2);
-    return enhanceColor(warmTint, min(brightness * 0.8, 0.9));
-}
-
-vec3 haloTint(vec3 base, float brightness) {
-    // Halo más suave y colorido
-    vec3 softened = desaturate(base, 0.2);
-    return enhanceColor(softened, min(brightness * 0.4, 0.6));
-}
-
-vec3 bodyTint(vec3 base, float brightness) {
-    // Cuerpo principal con colores ricos
-    return enhanceColor(base, min(brightness * 0.9, 0.85));
-}
-
-vec4 effect(vec4 color, Image tex, vec2 texCoord, vec2 screenCoord)
-{
-    // Override por-uniform
+]] .. StarProfile.glsl .. [[
+vec4 effect(vec4 color, Image tex, vec2 texCoord, vec2 screenCoord) {
+    vec4 d0, d1, tint;
     if (u_override > 0.5) {
-        vec4 d0 = u_o_d0;
-        vec4 d1 = u_o_d1;
-        vec4 d2 = u_o_d2;
-        vec4 d3 = u_o_d3;
-
-        float type = d0.w;
-        float brightness = d1.y;
-        float twPhase = d1.z;
-        float twSpeed = d1.w;
-        vec3 c = d2.rgb;
-        float a = d2.a;
-        float pulsePhase = d3.x;
-
-        // OPTIMIZADO: Versión branchless completa
-        float twEnabled = step(0.5, u_twinkleEnabled);
-        float twinkleSin = 0.6 + 0.4 * sin(float(u_time) * twSpeed + twPhase);
-        float twinkle = mix(1.0, twinkleSin, twEnabled);
-        float starBrightness = brightness * twinkle;
-
-        // OPTIMIZADO: Cálculo de pulso branchless
-        float isType4 = 1.0 - step(0.5, abs(type - 4.0));
-        float pulse = sin(float(u_time) * 6.0 + pulsePhase);
-        float pulseMul = mix(1.0, 1.2 + 0.3 * pulse, isType4);
-        float finalMul = pulseMul;
-
-        vec2 center;
-        float screenRadius;
-
-        if (u_o_screenSpace > 0.5) {
-            center = d0.xy;
-            screenRadius = d0.z;
-        } else {
-            // Ruta alternativa: interpretar d0.xy como mundo y proyectar
-            float depth = d1.x;
-            vec2 baseWorld = d0.xy;
-            vec2 world = applyParallax(baseWorld, u_camera, depth, float(u_parallaxStrength));
-            float worldRadius = d0.z * float(u_worldScale);
-            screenRadius = worldRadius * float(u_zoom);
-            center = worldToScreen(world, u_camera, float(u_zoom), u_viewportSize);
+        d0 = u_o_d0;
+        d1 = u_o_d1;
+        tint = u_o_d2;
+        if (u_o_screenSpace < 0.5) {
+            float plane = u_planeFactors[int(clamp(d0.w, 1.0, 6.0)) - 1];
+            d0.xy = (d0.xy - u_camera) * (u_zoom * plane * u_parallaxStrength) + u_viewportSize * 0.5;
+            d0.z *= u_worldScale * u_zoom;
         }
-
-        if (screenRadius <= 0.0) discard;
-
-        float dist = length(screenCoord - center);
-        if (dist > screenRadius * 4.0) discard;
-
-        vec3 accum = vec3(0.0);
-
-        // Sistema de renderizado equilibrado
-        if (u_enhancedEffects > 0.5) {
-            float halo = haloFalloff(dist, screenRadius * 2.2, 0.8);
-            vec3 haloCol = haloTint(c, starBrightness);
-            accum += halo * haloCol;
-        }
-
-        float body = circleFill(dist, screenRadius * mix(1.0, 0.85, isType4));
-        vec3 bodyCol = bodyTint(c, starBrightness);
-
-        float core = circleFill(dist, screenRadius * 0.25);
-        vec3 coreCol = coreTint(c, starBrightness);
-        
-        // Pulso más suave y controlado
-        if (abs(type - 4.0) < 0.5) {
-            float pulse = sin(float(u_time) * 5.0 + pulsePhase);
-            pulseMul = (1.0 + 0.08 * pulse); // Pulso muy sutil
-        }
-
-        // OPTIMIZADO: Efectos especiales por tipo sin divergencia de warp (mismo tipo en todo el quad)
-        if (u_enhancedEffects > 0.5 && type >= 2.5) {
-            float totalFlare = 0.0;
-            float flareFactor = 0.5;
-            if (abs(type - 4.0) < 0.5) {
-                float width4 = max(1.8, screenRadius * 0.35);
-                totalFlare = crossFlare(screenCoord, center, width4, 0.8);
-                flareFactor = 0.5;
-            } else if (abs(type - 5.0) < 0.5) {
-                float width5 = max(1.8, screenRadius * 0.3);
-                totalFlare = sixPointFlare(screenCoord, center, width5, 0.9);
-                flareFactor = 0.4;
-            } else if (abs(type - 3.0) < 0.5) {
-                float width3 = max(1.8, screenRadius * 0.4);
-                totalFlare = diamondFlare(screenCoord, center, width3, 0.8);
-                flareFactor = 0.45;
-            }
-            vec3 flareCol = enhanceColor(c, starBrightness * flareFactor);
-            accum += totalFlare * flareCol;
-        }
-
-        // Composición final equilibrada
-        accum += body * bodyCol * finalMul;
-        accum += core * coreCol * 0.9; // Núcleo ligeramente reducido
-
-        // Alpha suave y controlado
-        float luminance = dot(accum, vec3(0.299, 0.587, 0.114));
-        float outAlpha = min(0.95, luminance) * a;
-        return vec4(accum, outAlpha);
+    } else {
+        int idx = aStarIndex >= 0.0 ? int(aStarIndex)
+                : int(color.r * 255.0 + 0.5) + int(color.g * 255.0 + 0.5) * 256;
+        readStar(idx, d0, d1, tint);
     }
-
-    // Ruta original: leer del buffer por índice y proyectar
-    // Si aStarIndex >= 0 se usa el uniform (compatibilidad individual hacia atrás)
-    // Si no, se decodifica del color del vértice (permite dibujar cientos de estrellas en 1 solo batch GPU)
-    int idx = (aStarIndex >= 0.0) ? int(aStarIndex) : (int(color.r * 255.0 + 0.5) + int(color.g * 255.0 + 0.5) * 256);
-
-    vec4 d0, d1, d2;
-    readStar(idx, d0, d1, d2);
-
-    vec2 center = d0.xy;
-    float screenRadius = d0.z;
-    float type = d0.w;
-
-    float depth = d1.x;
-    float brightness = d1.y;
-    // Intensidades horneadas en buffer
-    float twinkleIntensity = d1.z;
-    float pulseIntensity = d1.w;
-
-    vec4 starColor = d2;
-
-    if (screenRadius <= 0.0) {
-        discard;
-    }
-
-    float dist = length(screenCoord - center);
-    if (dist > screenRadius * 4.0) discard;
-
-    // OPTIMIZADO: usar brillo horneado (ya incluye twinkle/pulse en CPU)
-    float starBrightness = brightness;
-
-    float isType4Main = 1.0 - step(0.5, abs(type - 4.0));
-    float pulseMul = mix(1.0, 1.0 + 0.08 * pulseIntensity, isType4Main);
-
-    vec3 c = starColor.rgb;
-    float a = starColor.a;
-
-    vec3 accum = vec3(0.0);
-
-    // Sistema de renderizado equilibrado (ruta principal)
-    if (u_enhancedEffects > 0.5) {
-        float halo = haloFalloff(dist, screenRadius * 2.2, 0.8);
-        vec3 haloCol = haloTint(c, starBrightness);
-        accum += halo * haloCol;
-    }
-
-    float body = circleFill(dist, screenRadius * mix(1.0, 0.85, isType4Main));
-    vec3 bodyCol = bodyTint(c, starBrightness);
-
-    float core = circleFill(dist, screenRadius * 0.25);
-    vec3 coreCol = coreTint(c, starBrightness);
-
-    // OPTIMIZADO: Efectos especiales por tipo sin divergencia de warp (mismo tipo en todo el quad)
-    if (u_enhancedEffects > 0.5 && type >= 2.5) {
-        float totalFlareMain = 0.0;
-        float flareFactor = 0.5;
-        if (abs(type - 4.0) < 0.5) {
-            float width4 = max(1.8, screenRadius * 0.35);
-            totalFlareMain = crossFlare(screenCoord, center, width4, 0.8);
-            flareFactor = 0.5;
-        } else if (abs(type - 5.0) < 0.5) {
-            float width5 = max(1.8, screenRadius * 0.3);
-            totalFlareMain = sixPointFlare(screenCoord, center, width5, 0.9);
-            flareFactor = 0.4;
-        } else if (abs(type - 3.0) < 0.5) {
-            float width3 = max(1.8, screenRadius * 0.4);
-            totalFlareMain = diamondFlare(screenCoord, center, width3, 0.8);
-            flareFactor = 0.45;
-        }
-        vec3 flareColMain = enhanceColor(c, starBrightness * flareFactor);
-        accum += totalFlareMain * flareColMain;
-    }
-
-    // Composición final equilibrada (ruta principal)
-    accum += body * bodyCol * pulseMul;
-    accum += core * coreCol * 0.9;
-
-    // Alpha suave y controlado (ruta principal)
-    float luminance = dot(accum, vec3(0.299, 0.587, 0.114));
-    float outAlpha = min(0.95, luminance) * a;
-    return vec4(accum, outAlpha);
+    return stellarLight(screenCoord - d0.xy, d0.z, d0.w, d1.y, d1.z, d1.w, tint, u_enhancedEffects);
 }
-
 #endif
 ]]
 
@@ -448,16 +179,15 @@ function StarfieldInstanced.init()
 
         -- Defaults seguros
         pcall(function()
-            shader:send("u_stride", 3)
-            shader:send("u_parallaxStrength", MapConfig.stars and (MapConfig.stars.parallaxStrength or 0.15) or 0.15)
-            shader:send("u_twinkleEnabled", MapConfig.stars and (MapConfig.stars.twinkleEnabled and 1.0 or 0.0) or 1.0)
-            shader:send("u_enhancedEffects", MapConfig.stars and (MapConfig.stars.enhancedEffects and 1.0 or 0.0) or 1.0)
+            if shader:hasUniform("u_stride") then shader:send("u_stride", 3) end
+            shader:send("u_parallaxStrength", 1)
+            shader:send("u_planeFactors", unpack(Parallax.planes))
+            shader:send("u_enhancedEffects", MapConfig.stars.enhancedEffects ~= false and 1.0 or 0.0)
             local w, h = love.graphics.getDimensions()
             shader:send("u_viewportSize", {w, h})
             shader:send("u_worldScale", MapConfig.chunk and (MapConfig.chunk.worldScale or 1.0) or 1.0)
             shader:send("u_zoom", 1.0)
             shader:send("u_camera", {0.0, 0.0})
-            shader:send("u_time", love.timer.getTime() or 0.0)
             shader:send("aStarIndex", 0)
         end)
     else
@@ -520,7 +250,9 @@ local starBatchCapacity = 0
 function StarfieldInstanced.getSpriteBatch(capacity)
     local needed = math.max(2000, capacity or 2000)
     if not starBatch or starBatchCapacity < needed then
-        starBatch = love.graphics.newSpriteBatch(whiteImage, needed, "stream")
+        local ok, batch = pcall(love.graphics.newSpriteBatch, whiteImage, needed, "stream")
+        if not ok then return nil end
+        starBatch = batch
         starBatchCapacity = needed
     end
     return starBatch
@@ -530,13 +262,15 @@ end
 function StarfieldInstanced.beginBatchDraw(capacity)
     if not shader or not whiteImage then return end
     if _batchActive then return end
+    local batch = StarfieldInstanced.getSpriteBatch(capacity)
+    if not batch then return false end
     _prevBlend, _prevAlpha = love.graphics.getBlendMode()
     love.graphics.setBlendMode("add", "alphamultiply")
     love.graphics.setShader(shader)
     pcall(function() shader:send("aStarIndex", -1.0) end)
-    local batch = StarfieldInstanced.getSpriteBatch(capacity)
     batch:clear()
     _batchActive = true
+    return true
 end
 
 function StarfieldInstanced.addStarToBatch(index, x, y, s)
@@ -578,10 +312,10 @@ end
 function StarfieldInstanced.setStarData(image, stride)
     if not shader or not image then return end
     local w, h = image:getDimensions()
-    pcall(function()
+    return pcall(function()
         shader:send("u_starData", image)
         shader:send("u_dataTexSize", {w, h})
-        shader:send("u_stride", stride or 4)
+        if shader:hasUniform("u_stride") then shader:send("u_stride", stride or 4) end
     end)
 end
 
@@ -594,10 +328,8 @@ function StarfieldInstanced.setGlobals(opts)
         if opts.zoom then shader:send("u_zoom", opts.zoom) end
         if opts.worldScale then shader:send("u_worldScale", opts.worldScale) end
         if opts.viewportSize then shader:send("u_viewportSize", {opts.viewportSize[1], opts.viewportSize[2]}) end
-        shader:send("u_time", opts.time or love.timer.getTime())
         if opts.parallaxStrength then shader:send("u_parallaxStrength", opts.parallaxStrength) end
-        if opts.twinkleEnabled ~= nil then shader:send("u_twinkleEnabled", opts.twinkleEnabled and 1.0 or 0.0) end
-        if opts.enhancedEffects ~= nil then shader:send("u_enhancedEffects", opts.enhancedEffects and 1.0 or 0.0) end
+        if opts.enhancedEffects ~= nil then shader:send("u_enhancedEffects", opts.enhancedEffects and (opts.effectDetail or 1) or 0) end
     end)
 end
 
@@ -621,9 +353,7 @@ end
 -- Recomendado: s ~ 4 * radio_en_pantalla de la estrella
 function StarfieldInstanced.drawStarQuad(index, x, y, s)
     if not shader or not whiteImage then return end
-    -- Escala global configurable para instanced
-    local instScale = (MapConfig.stars and MapConfig.stars.instancedSizeScale) or 1.3
-    s = math.max(2, (s or 64) * instScale)
+    s = math.max(4, s or 64)
     local half = s * 0.5
     if _batchActive then
         StarfieldInstanced.addStarToBatch(index, x, y, s)
@@ -643,16 +373,15 @@ end
 -- NUEVO: dibujar una estrella con uniforms (modo override en espacio de pantalla)
 function StarfieldInstanced.drawStarWithUniforms(screenX, screenY, screenRadius, star, starConfig)
     if not shader or not whiteImage or not star then return end
+    screenRadius = StarProfile.radius(screenRadius or 0)
     local color = star.color or {1,1,1,1}
     local brightness = (star.brightness or 1.0)
     local starType = star.type or 1
-    local twSpeed = star.twinkleSpeed or 1.0
-    local twPhase = (star.twinkle or 0.0)
-    local pulsePhase = star.pulsePhase or 0.0
+    local cfg = starConfig or MapConfig.stars
+    local twinkle, pulse = TwinkleManager.sample(star, cfg.twinkleEnabled)
+    local detail = cfg.enhancedEffects ~= false and (cfg.effectDetail or 1) or 0
     local depth = star.depth or 0.5
-
-    -- Aumentar tamaño aparente un ~25%
-    local s = math.max(2, (screenRadius or 8) * 4.0 * 1.25)
+    local s = StarProfile.diameter(screenRadius or 0, detail)
     local half = s * 0.5
 
     -- Guardar y usar blending aditivo mientras dibujamos la estrella
@@ -661,12 +390,12 @@ function StarfieldInstanced.drawStarWithUniforms(screenX, screenY, screenRadius,
 
     love.graphics.setShader(shader)
     pcall(function()
+        shader:send("u_enhancedEffects", detail)
         shader:send("u_override", 1.0)
         shader:send("u_o_screenSpace", 1.0)
         shader:send("u_o_d0", {screenX or 0.0, screenY or 0.0, screenRadius or 0.0, starType})
-        shader:send("u_o_d1", {depth, brightness, twPhase, twSpeed})
+        shader:send("u_o_d1", {depth, brightness, twinkle, pulse})
         shader:send("u_o_d2", {color[1] or 1, color[2] or 1, color[3] or 1, color[4] or 1})
-        shader:send("u_o_d3", {pulsePhase, 0, 0, 0})
     end)
     love.graphics.setColor(1, 1, 1, 1)
     love.graphics.draw(whiteImage, (screenX or 0) - half, (screenY or 0) - half, 0, s, s)
@@ -698,16 +427,19 @@ end
 local starDataImageData = nil
 local starDataImage = nil
 local starDataImageW = 0
+local maxTextureWidth
 
 -- OPTIMIZADO: iniciar la construcción del buffer usando ImageData directo
 function StarfieldInstanced.beginBuildStarData(count)
     if not love.graphics then return end
     local w = math.max(1, count or 1)
+    maxTextureWidth = maxTextureWidth or love.graphics.getSystemLimits().texturesize
+    if w > maxTextureWidth then return false end
     starDataW, starDataH = w, 3
     
     if love.image and love.image.newImageData then
         if not starDataImageData or starDataImageW < w then
-            local allocW = math.max(512, math.floor(w * 1.5))
+            local allocW = math.min(maxTextureWidth, math.max(512, math.floor(w * 1.5)))
             local okData, imgData = pcall(love.image.newImageData, allocW, 3, "rgba32f")
             if okData and imgData then
                 local okImg, img = pcall(love.graphics.newImage, imgData)
@@ -721,22 +453,28 @@ function StarfieldInstanced.beginBuildStarData(count)
         end
     end
 
-    if not starDataImage then
-        -- Fallback a Canvas si la GPU no soporta ImageData rgba32f
-        ensureWriterShader()
-        starDataCanvas = getPooledCanvas(starDataW, starDataH)
-        if not starDataCanvas then
-            local ok, cvs = pcall(love.graphics.newCanvas, starDataW, starDataH, {format="rgba32f", readable=true})
-            if ok then starDataCanvas = cvs end
-        end
-        if starDataCanvas then
-            love.graphics.push("all")
-            love.graphics.setCanvas(starDataCanvas)
-            love.graphics.clear(0,0,0,0)
-            love.graphics.setBlendMode("replace", "premultiplied")
-            love.graphics.setShader(writerShader)
-        end
+    if starDataImage then return starDataImageW >= w end
+    -- Fallback a Canvas si la GPU no soporta ImageData rgba32f.
+    ensureWriterShader()
+    if not writerShader then return false end
+    if starDataCanvas and starDataCanvas:getWidth() < w then
+        returnCanvasToPool(starDataCanvas)
+        starDataCanvas = nil
     end
+    if not starDataCanvas then starDataCanvas = getPooledCanvas(starDataW, starDataH) end
+    if not starDataCanvas then
+        local ok, cvs = pcall(love.graphics.newCanvas, starDataW, starDataH, {format="rgba32f", readable=true})
+        if not ok then return false end
+        starDataCanvas = cvs
+    end
+    love.graphics.push("all")
+    love.graphics.setCanvas(starDataCanvas)
+    love.graphics.origin()
+    love.graphics.setScissor()
+    love.graphics.clear(0,0,0,0)
+    love.graphics.setBlendMode("replace", "premultiplied")
+    love.graphics.setShader(writerShader)
+    return true
 end
 
 -- OPTIMIZADO: escribir datos de estrella directamente sin crear tablas temporales (0 allocs)
@@ -774,16 +512,15 @@ end
 -- OPTIMIZADO: finalizar construcción y enviar al shader principal
 function StarfieldInstanced.endBuildStarData()
     if starDataImage and starDataImageData then
-        starDataImage:replacePixels(starDataImageData)
-        StarfieldInstanced.setStarData(starDataImage, 3)
-        return
+        local uploaded = pcall(starDataImage.replacePixels, starDataImage, starDataImageData)
+        return uploaded and StarfieldInstanced.setStarData(starDataImage, 3)
     end
 
     if starDataCanvas then
         love.graphics.setShader()
         love.graphics.setCanvas()
         love.graphics.pop()
-        StarfieldInstanced.setStarData(starDataCanvas, 3)
+        return StarfieldInstanced.setStarData(starDataCanvas, 3)
     end
 end
 
@@ -828,7 +565,6 @@ local effectsCache = {
     twinkle = {},
     pulse = {},
     flare = {},
-    parallax = {}, -- NUEVO: Cache para cálculos de parallax
     lastCleanup = 0,
     cleanupInterval = 3.0, -- Reducido para mejor gestión de memoria
     maxCacheSize = 1500, -- Aumentado para batching de 64 estrellas
@@ -838,69 +574,16 @@ local effectsCache = {
 }
 
 -- OPTIMIZADO: Cache inteligente de twinkle con batching y interpolación temporal
-local TwinkleManager = require 'src.utils.twinkle_manager'
 function StarfieldInstanced.getCachedTwinkle(star, time, forceUpdate)
-    if not star or not star.id then return 0.6 end
-    
-    effectsCache.totalRequests = effectsCache.totalRequests + 1
-    local starId = star.id
-    local cache = effectsCache.twinkle[starId]
-    
-    -- Verificar si necesitamos actualizar el cache (optimizado para batching)
-    local needsUpdate = forceUpdate or not cache or (time - cache.lastUpdate) > 0.08
-    
-    if needsUpdate then
-        -- Twinkle precomputado por tipo/fase con cache por banda temporal
-        local zoom = (StarfieldInstanced._lastCamera and StarfieldInstanced._lastCamera.zoom) or 1.0
-        TwinkleManager.update(time, zoom)
-        local phaseBin = TwinkleManager.phaseBin(star.twinkle or 0)
-        local intensity = TwinkleManager.getTwinkle(star.type or 1, phaseBin)
-        
-        effectsCache.twinkle[starId] = {
-            intensity = intensity,
-            lastUpdate = time,
-            phaseBin = phaseBin,
-            typeId = star.type or 1
-        }
-        
-        return intensity
-    else
-        effectsCache.hitRate = effectsCache.hitRate + 1
-        -- Recalcular desde tablas si cambió la banda temporal
-        local zoom = (StarfieldInstanced._lastCamera and StarfieldInstanced._lastCamera.zoom) or 1.0
-        TwinkleManager.update(time, zoom)
-        return TwinkleManager.getTwinkle(cache.typeId, cache.phaseBin)
-    end
+    if not star then return 1 end
+    local twinkle = TwinkleManager.sample(star)
+    return twinkle
 end
 
--- OPTIMIZADO: Cache de efectos de pulso con batching mejorado
 function StarfieldInstanced.getCachedPulse(star, time, starType)
-    if not star or not star.id or starType < 4 then return 1.0 end
-    
-    local starId = star.id
-    local cache = effectsCache.pulse[starId]
-    
-    if not cache or (time - cache.lastUpdate) > 0.04 then -- Más frecuente para mejor suavidad
-        -- Pulse precomputado: usar tablas compartidas del TwinkleManager
-        local zoom = (StarfieldInstanced._lastCamera and StarfieldInstanced._lastCamera.zoom) or 1.0
-        TwinkleManager.update(time, zoom)
-        local phaseBin = TwinkleManager.phaseBin(star.pulseOffset or (star.pulsePhase or 0))
-        local pulseIntensity = TwinkleManager.getPulse(starType, phaseBin)
-        
-        effectsCache.pulse[starId] = {
-            intensity = pulseIntensity,
-            lastUpdate = time,
-            phaseBin = phaseBin,
-            type = starType
-        }
-        
-        return pulseIntensity
-    end
-    
-    -- Recalcular desde tablas si cambió la banda temporal
-    local zoom = (StarfieldInstanced._lastCamera and StarfieldInstanced._lastCamera.zoom) or 1.0
-    TwinkleManager.update(time, zoom)
-    return TwinkleManager.getPulse(cache.type, cache.phaseBin)
+    if not star or (starType or star.type or 1) < 4 then return 1 end
+    local _, pulse = TwinkleManager.sample(star)
+    return pulse
 end
 
 -- OPTIMIZADO: Cache de efectos de flare con batching mejorado
@@ -942,34 +625,12 @@ function StarfieldInstanced.getCachedFlare(star, time, size)
     return {cache.cross, cache.sixPoint, cache.diamond}
 end
 
--- NUEVO: Cache eficiente para cálculos de parallax
-function StarfieldInstanced.getCachedParallax(star, camera, parallaxStrength, time)
-    if not star or not star.id then return star.x or 0, star.y or 0 end
-    
-    local starId = star.id
-    local cameraKey = math.floor(camera.x * 0.1) .. "," .. math.floor(camera.y * 0.1) -- Discretizar cámara
-    local cache = effectsCache.parallax[starId]
-    
-    if not cache or cache.cameraKey ~= cameraKey or (time - cache.lastUpdate) > 0.1 then
-        local depth = star.depth or 0.5
-        local depthFactor = 1.0 - depth
-        local relX = (star.x or 0) - camera.x
-        local relY = (star.y or 0) - camera.y
-        local worldX = camera.x + relX * (1.0 + depthFactor * parallaxStrength)
-        local worldY = camera.y + relY * (1.0 + depthFactor * parallaxStrength)
-        
-        effectsCache.parallax[starId] = {
-            worldX = worldX,
-            worldY = worldY,
-            cameraKey = cameraKey,
-            lastUpdate = time,
-            depth = depth
-        }
-        
-        return worldX, worldY
-    end
-    
-    return cache.worldX, cache.worldY
+-- Mantener la API del lote antiguo sin cuantizar la posición de la cámara.
+function StarfieldInstanced.getCachedParallax(star, camera, strength)
+    if not star then return 0, 0 end
+    local factor = Parallax.localFactor(star) * (strength or 1)
+    return camera.x + ((star.x or 0) - camera.x) * factor,
+           camera.y + ((star.y or 0) - camera.y) * factor
 end
 
 -- NUEVO: Sistema de batching optimizado para procesamiento de 64 estrellas
@@ -1078,7 +739,6 @@ function StarfieldInstanced.cleanupEffectsCache(time)
     cleaned = cleaned + cleanCacheType(effectsCache.twinkle, maxAge)
     cleaned = cleaned + cleanCacheType(effectsCache.pulse, maxAge)
     cleaned = cleaned + cleanCacheType(effectsCache.flare, maxAge)
-    cleaned = cleaned + cleanCacheType(effectsCache.parallax, maxAge) -- NUEVO
     
     -- Limpiar cache de batches (más agresivo)
     for batchKey, cache in pairs(effectsCache.batchCache) do
@@ -1093,7 +753,6 @@ function StarfieldInstanced.cleanupEffectsCache(time)
     for _ in pairs(effectsCache.twinkle) do totalCacheSize = totalCacheSize + 1 end
     for _ in pairs(effectsCache.pulse) do totalCacheSize = totalCacheSize + 1 end
     for _ in pairs(effectsCache.flare) do totalCacheSize = totalCacheSize + 1 end
-    for _ in pairs(effectsCache.parallax) do totalCacheSize = totalCacheSize + 1 end
     for _ in pairs(effectsCache.batchCache) do totalCacheSize = totalCacheSize + 1 end
     
     if totalCacheSize > effectsCache.maxCacheSize then
@@ -1102,7 +761,6 @@ function StarfieldInstanced.cleanupEffectsCache(time)
         cleaned = cleaned + cleanCacheType(effectsCache.twinkle, aggressiveAge)
         cleaned = cleaned + cleanCacheType(effectsCache.pulse, aggressiveAge)
         cleaned = cleaned + cleanCacheType(effectsCache.flare, aggressiveAge)
-        cleaned = cleaned + cleanCacheType(effectsCache.parallax, aggressiveAge)
     end
     
     effectsCache.lastCleanup = time
@@ -1120,7 +778,6 @@ function StarfieldInstanced.cleanup()
     effectsCache.twinkle = {}
     effectsCache.pulse = {}
     effectsCache.flare = {}
-    effectsCache.parallax = {} -- NUEVO
     effectsCache.batchCache = {} -- NUEVO
     effectsCache.lastCleanup = 0
     effectsCache.hitRate = 0
@@ -1188,7 +845,6 @@ local function updateCacheStats(stats)
     for _ in pairs(effectsCache.twinkle) do stats.cache.twinkleEntries = stats.cache.twinkleEntries + 1 end
     for _ in pairs(effectsCache.pulse) do stats.cache.pulseEntries = stats.cache.pulseEntries + 1 end
     for _ in pairs(effectsCache.flare) do stats.cache.flareEntries = stats.cache.flareEntries + 1 end
-    for _ in pairs(effectsCache.parallax) do stats.cache.parallaxEntries = stats.cache.parallaxEntries + 1 end
     for _ in pairs(effectsCache.batchCache) do stats.cache.batchEntries = stats.cache.batchEntries + 1 end
     
     for key, canvases in pairs(canvasPool.available) do

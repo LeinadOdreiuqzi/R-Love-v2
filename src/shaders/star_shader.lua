@@ -1,6 +1,7 @@
 -- src/shaders/star_shader.lua
 -- Módulo de shader para renderizar estrellas con halo y parpadeo (twinkle)
 
+local StarProfile = require 'src.shaders.star_profile'
 local StarShader = {}
 
 local shader
@@ -41,6 +42,7 @@ local shaderCode = [[
     extern float u_crossSharpness;
     extern float u_corePower;
     extern float u_haloPower;
+    extern vec2 u_fieldAnimation; // tiempo de simulación y amplitud para las capas de fondo
     
     // High precision para cálculos de posición
      #ifdef GL_ES
@@ -62,7 +64,14 @@ local shaderCode = [[
         return pos * invScale;
     }
     
+    extern vec4 u_worldStar; // radio, tipo, brillo y modulación temporal
+    extern vec3 u_worldQuad; // diámetro, detalle y escala animada del halo
+]] .. StarProfile.glsl .. [[
     vec4 effect(vec4 vcolor, Image tex, vec2 texcoord, vec2 pixcoord) {
+        if (u_worldStar.x > 0.0) {
+            return stellarLight((texcoord - 0.5) * u_worldQuad.x, u_worldStar.x, u_worldStar.y,
+                                u_worldStar.z, u_worldStar.w, u_worldQuad.z, vcolor, u_worldQuad.y);
+        }
         // Usar coordenadas locales del quad (0..1) para el renderizado
         vec2 uv = texcoord;
         vec2 centered = uv - vec2(0.5);
@@ -95,6 +104,12 @@ local shaderCode = [[
 
         // El sampler sólo aporta un texel blanco (1x1), usamos vcolor como color base
         vec4 base = vcolor;
+        if (u_fieldAnimation.y > 0.0) {
+            float phase = vcolor.r * 6.2831853;
+            float speed = mix(0.5, 1.5, vcolor.g);
+            float intensity = 1.0 - u_fieldAnimation.y * (0.5 - 0.5 * sin(u_fieldAnimation.x * speed + phase));
+            return vec4(vec3(1.0), base.a * alpha * intensity);
+        }
         return vec4(base.rgb, base.a * alpha);
     }
 ]]
@@ -103,7 +118,9 @@ function StarShader.init()
     if not love or not love.graphics then return end
     if shader then return end
 
-    shader = love.graphics.newShader(shaderCode)
+    local ok, compiled = pcall(love.graphics.newShader, shaderCode)
+    if not ok then return nil, compiled end
+    shader = compiled
 
     -- Valores por defecto (similar al estilo anterior básico)
     shader:send("u_haloSize", 1.2)
@@ -121,6 +138,27 @@ end
 
 function StarShader.getShader()
     return shader
+end
+
+local worldStar, worldQuad = {0, 0, 0, 0}, {0, 0, 1}
+function StarShader.drawWorldStar(x, y, radius, kind, brightness, coreFlux, detail, haloScale)
+    local diameter = StarProfile.diameter(radius, detail)
+    worldStar[1], worldStar[2], worldStar[3], worldStar[4] = radius, kind, brightness, coreFlux
+    worldQuad[1], worldQuad[2], worldQuad[3] = diameter, detail, haloScale or 1
+    shader:send("u_worldStar", worldStar)
+    shader:send("u_worldQuad", worldQuad)
+    love.graphics.draw(whiteImage, x - diameter / 2, y - diameter / 2, 0, diameter, diameter)
+end
+
+function StarShader.finishWorldStars()
+    worldStar[1] = 0
+    shader:send("u_worldStar", worldStar)
+end
+
+local fieldAnimation = {0, 0}
+function StarShader.setFieldAnimation(time, amplitude)
+    fieldAnimation[1], fieldAnimation[2] = time, amplitude
+    shader:send("u_fieldAnimation", fieldAnimation)
 end
 
 function StarShader.getWhiteImage()

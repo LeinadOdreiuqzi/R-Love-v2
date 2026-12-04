@@ -3,9 +3,12 @@
 
 local MapRenderer = {}
 local TwinkleManager = require 'src.utils.twinkle_manager'
-local CoordinateSystem = require 'src.maps.coordinate_system'
 local BiomeSystem = require 'src.maps.biome_system'
 local MapConfig = require 'src.maps.config.map_config'
+local StarProfile = require 'src.shaders.star_profile'
+local StarCatalogue = require 'src.maps.star_catalogue'
+local Parallax = require 'src.maps.star_parallax'
+local MapGenerator = require 'src.maps.systems.map_generator'
 local StarShader = require 'src.shaders.star_shader'
 local ShaderManager = require 'src.shaders.shader_manager'
 local NebulaRenderer = require 'src.maps.systems.nebula_renderer'
@@ -14,6 +17,8 @@ local World = require 'src.core.world'
 local HUD = require 'src.ui.hud'
 local AsteroidRenderer = require 'src.maps.systems.renderers.asteroid_renderer'
 local BackgroundStarRenderer = require 'src.maps.systems.renderers.background_star_renderer'
+local defaultStarColor = {1, 1, 1, 1}
+local microStarImage
 
 -- Variables de estado para optimización
 MapRenderer.sinTable = {}
@@ -26,6 +31,12 @@ local STRIDE = SIZE_PIXELS + (MapConfig.chunk.spacing or 0)
 -- Inicializar tablas de optimización
 function MapRenderer.init(worldSeed)
     MapRenderer.worldSeed = tonumber(worldSeed) or 0
+    MapRenderer._starEntryPool, MapRenderer._instancedDrawList = {}, {}
+    MapRenderer._skyCells = {}
+    TwinkleManager.reset()
+    MapRenderer.starEffectDetail, MapRenderer._targetStarDetail = 1, 1
+    MapRenderer._starPass = (MapRenderer._starPass or 0) + 2
+    MapRenderer._budgetElapsed, MapRenderer._budgetSamples, MapRenderer._budgetCost = 0, 0, 0
     for i = 0, 359 do
         local rad = math.rad(i)
         MapRenderer.sinTable[i] = math.sin(rad)
@@ -35,29 +46,6 @@ function MapRenderer.init(worldSeed)
     if StarShader and StarShader.init then StarShader.init() end
     -- Inicializar ShaderManager para disponer de shaders e imágenes base
     if ShaderManager and ShaderManager.init then ShaderManager.init() end
-
-    -- NUEVO: estado y assets para microestrellas
-    -- Reiniciar completamente el estado para evitar cache inconsistente tras cambiar la seed
-    MapRenderer._microStars = { initialized = false }
-    local ms = MapRenderer._microStars
-    ms.config = {
-        -- Se muestra por debajo de este zoom (alejado). Si zoom > showBelowZoom => oculto.
-        showBelowZoom = (MapConfig.stars and MapConfig.stars.microStars and MapConfig.stars.microStars.showBelowZoom) or 0.95,
-        -- Densidad en estrellas por píxel de pantalla
-        densityPerPixel = (MapConfig.stars and MapConfig.stars.microStars and MapConfig.stars.microStars.densityPerPixel) or 0.00015,
-        -- Límite duro de microestrellas
-        maxCount = (MapConfig.stars and MapConfig.stars.microStars and MapConfig.stars.microStars.maxCount) or 800,
-        -- Rango de tamaño (en píxeles en pantalla)
-        sizeMin = (MapConfig.stars and MapConfig.stars.microStars and MapConfig.stars.microStars.sizeMin) or 0.6,
-        sizeMax = (MapConfig.stars and MapConfig.stars.microStars and MapConfig.stars.microStars.sizeMax) or 1.4,
-        -- Alpha base para fade (aplicado globalmente)
-        alphaMin = (MapConfig.stars and MapConfig.stars.microStars and MapConfig.stars.microStars.alphaMin) or 0.25,
-        alphaMax = (MapConfig.stars and MapConfig.stars.microStars and MapConfig.stars.microStars.alphaMax) or 0.65,
-        -- Parallax sutil para microestrellas
-        parallaxScale = (MapConfig.stars and MapConfig.stars.microStars and MapConfig.stars.microStars.parallaxScale) or 0.01
-    }
-    -- Guardar seed de generación para microestrellas
-    ms.generationSeed = tonumber(worldSeed) or 0
 
     -- Imagen base: círculo del ShaderManager o fallback a 1x1
     local img = ShaderManager and ShaderManager.getBaseImage and ShaderManager.getBaseImage("circle") or nil
@@ -71,57 +59,17 @@ function MapRenderer.init(worldSeed)
         if img.setFilter then img:setFilter("linear", "linear") end
     end
 
-    ms.img = img
-    ms.batch = love.graphics.newSpriteBatch(ms.img, ms.config.maxCount)
-    ms.initialized = true
-    -- Marcar como sucio para reconstruir en el próximo draw
-    ms.dirty = true
-    ms.lastW, ms.lastH, ms.lastCount = nil, nil, nil
-
-    -- NUEVO: Inicializar estrellas intermedias (2 capas)
-    -- Capa 1: Estrellas pequeñas
-    MapRenderer._smallStars1 = { initialized = false }
-    local ss1 = MapRenderer._smallStars1
-    local layer1Config = MapConfig.stars and MapConfig.stars.smallStars and MapConfig.stars.smallStars.layer1
-    ss1.config = {
-        showBelowZoom = (layer1Config and layer1Config.showBelowZoom) or 0.9,
-        densityPerPixel = (layer1Config and layer1Config.densityPerPixel) or 0.00010,
-        maxCount = (layer1Config and layer1Config.maxCount) or 600,
-        sizeMin = (layer1Config and layer1Config.sizeMin) or 1.0,
-        sizeMax = (layer1Config and layer1Config.sizeMax) or 1.8,
-        alphaMin = (layer1Config and layer1Config.alphaMin) or 0.3,
-        alphaMax = (layer1Config and layer1Config.alphaMax) or 0.6,
-        parallaxScale = (layer1Config and layer1Config.parallaxScale) or 0.012,
-        useShaders = (layer1Config and layer1Config.useShaders) or true
-    }
-    ss1.generationSeed = tonumber(worldSeed) or 0
-    ss1.img = img
-    ss1.batch = love.graphics.newSpriteBatch(ss1.img, ss1.config.maxCount)
-    ss1.initialized = true
-    ss1.dirty = true
-    ss1.lastW, ss1.lastH, ss1.lastCount = nil, nil, nil
-
-    -- Capa 2: Estrellas medianas
-    MapRenderer._smallStars2 = { initialized = false }
-    local ss2 = MapRenderer._smallStars2
-    local layer2Config = MapConfig.stars and MapConfig.stars.smallStars and MapConfig.stars.smallStars.layer2
-    ss2.config = {
-        showBelowZoom = (layer2Config and layer2Config.showBelowZoom) or 0.7,
-        densityPerPixel = (layer2Config and layer2Config.densityPerPixel) or 0.00008,
-        maxCount = (layer2Config and layer2Config.maxCount) or 400,
-        sizeMin = (layer2Config and layer2Config.sizeMin) or 1.8,
-        sizeMax = (layer2Config and layer2Config.sizeMax) or 2.8,
-        alphaMin = (layer2Config and layer2Config.alphaMin) or 0.5,
-        alphaMax = (layer2Config and layer2Config.alphaMax) or 0.8,
-        parallaxScale = (layer2Config and layer2Config.parallaxScale) or 0.020,
-        useShaders = (layer2Config and layer2Config.useShaders) or true
-    }
-    ss2.generationSeed = tonumber(worldSeed) or 0
-    ss2.img = img
-    ss2.batch = love.graphics.newSpriteBatch(ss2.img, ss2.config.maxCount)
-    ss2.initialized = true
-    ss2.dirty = true
-    ss2.lastW, ss2.lastH, ss2.lastCount = nil, nil, nil
+    -- Un texel luminoso con un borde transparente reparte su luz entre píxeles al desplazarse.
+    if not microStarImage then
+        local data = love.image.newImageData(3, 3)
+        data:mapPixel(function(x, y) return 1, 1, 1, (x == 1 and y == 1) and 1 or 0 end)
+        microStarImage = love.graphics.newImage(data)
+        microStarImage:setFilter("linear", "linear")
+    end
+    local layers = MapConfig.stars
+    MapRenderer._microStars = BackgroundStarRenderer.newLayer(layers.microStars, microStarImage, MapRenderer.worldSeed, 1)
+    MapRenderer._smallStars1 = BackgroundStarRenderer.newLayer(layers.smallStars.layer1, img, MapRenderer.worldSeed, 2)
+    MapRenderer._smallStars2 = BackgroundStarRenderer.newLayer(layers.smallStars.layer2, img, MapRenderer.worldSeed, 3)
 end
 -- Calcular alpha de fade para objetos cerca del borde de pantalla
 function MapRenderer.calculateEdgeFade(screenX, screenY, size, camera)
@@ -257,19 +205,74 @@ function MapRenderer.drawBiomeBackground(chunkInfo, getChunkFunc)
     return samples
 end
 
+local function effectDetail(config)
+    return config.enhancedEffects ~= false and (MapRenderer.starEffectDetail or 1) or 0
+end
+
+-- Una estrella visible mantiene su plaza cuando la cámara incorpora nuevos candidatos.
+local priorityCounts = {}
+local function limitStars(list, count, limit)
+    for b = 0, 511 do priorityCounts[b] = 0 end
+    for i = 1, count do
+        local b = list[i].priority
+        priorityCounts[b] = priorityCounts[b] + 1
+    end
+    local remaining, cutoff = limit, 0
+    while remaining > priorityCounts[cutoff] do
+        remaining = remaining - priorityCounts[cutoff]
+        cutoff = cutoff + 1
+    end
+    local kept = 0
+    for i = 1, count do
+        local b = list[i].priority
+        if b < cutoff or (b == cutoff and remaining > 0) then
+            if b == cutoff then remaining = remaining - 1 end
+            kept = kept + 1
+            list[kept], list[i] = list[i], list[kept]
+            if kept == limit then break end
+        end
+    end
+end
+
+-- La cámara recorre su propio catálogo en cada plano. El área consultada depende
+-- del viewport, incluso después de saltar miles de chunks en un solo fotograma.
+local function visitSkyPlane(camera, halfW, halfH, kind, scale, factor, alpha, fraction, submit)
+    local cells, side = MapRenderer._skyCells, MapGenerator.skyCellSize
+    local candidates, pad = 0, StarProfile.maxExtent
+    local x, y = (camera.x or 0) * factor, (camera.y or 0) * factor
+    local rx, ry = (halfW + pad) / scale, (halfH + pad) / scale
+    for cy = math.floor((y-ry)/side), math.floor((y+ry)/side) do
+        for cx = math.floor((x-rx)/side), math.floor((x+rx)/side) do
+            local key = cx .. ':' .. cy
+            local cell = cells[key]
+            if not cell then
+                cell = MapGenerator.generateSkyCell(cx, cy, MapRenderer.worldSeed)
+                cells[key] = cell
+            end
+            cell.lastPass = MapRenderer._starPass
+            local stars = cell[kind]
+            local rank = (MapRenderer.worldSeed + cx*73856093 + cy*19349663 + kind*83492791) % 2147483647
+            local selected = StarCatalogue.selection(stars, rank, fraction)
+            candidates = candidates + #stars
+            local dx, dy = cx * side - x, cy * side - y
+            for i, star in ipairs(stars) do
+                if not selected or selected[i] then
+                    submit(star, halfW + (dx + star.x * MapConfig.chunk.worldScale) * scale,
+                        halfH + (dy + star.y * MapConfig.chunk.worldScale) * scale, scale, alpha, rank, i, factor)
+                end
+            end
+        end
+    end
+    return candidates
+end
+
 -- NUEVO: Construir buffer instanced con culling en pantalla y cero recolección de basura
-function MapRenderer.buildInstancedStarBuffer(chunkInfo, camera, getChunkFunc, starConfig)
-    if not (starConfig and starConfig.useInstancedShader and StarfieldInstanced) then
+function MapRenderer.buildInstancedStarBuffer(chunkInfo, camera, getChunkFunc, starConfig, worldSky)
+    if not starConfig or not chunkInfo then
         return false
     end
     
-    if not chunkInfo then
-        return false
-    end
-    
-    local t0_build = love.timer.getTime()
-    local time = t0_build
-    local zoom = (camera and camera.zoom or 1.0)
+    local time = love.timer.getTime()
     
     -- Limpiar cache automáticamente
     if StarfieldInstanced.cleanupEffectsCache then
@@ -278,928 +281,322 @@ function MapRenderer.buildInstancedStarBuffer(chunkInfo, camera, getChunkFunc, s
     
     MapRenderer._instancedDrawList = MapRenderer._instancedDrawList or {}
     local drawList = MapRenderer._instancedDrawList
-    MapRenderer._visibleStars = MapRenderer._visibleStars or {}
-    local visibleStars = MapRenderer._visibleStars
+    MapRenderer._starEntryPool = MapRenderer._starEntryPool or {}
+    local pool = MapRenderer._starEntryPool
 
     local worldScale = MapConfig.chunk and (MapConfig.chunk.worldScale or 1.0) or 1.0
-    local instancedSizeScale = (starConfig and starConfig.instancedSizeScale) or 2.5
-    local parallaxStrength = (starConfig and starConfig.parallaxStrength) or 0.2
+    local detail = effectDetail(starConfig)
+    local fraction = starConfig.catalogueFraction or 1
+    local lastPass = MapRenderer._starPass
+    MapRenderer._starPass = lastPass + 1
     local camX, camY = camera.x or 0, camera.y or 0
     local camZoom = camera.zoom or 1.0
     local screenW = camera.screenWidth or love.graphics.getWidth()
     local screenH = camera.screenHeight or love.graphics.getHeight()
     local halfW = screenW * 0.5
     local halfH = screenH * 0.5
+    local travelDivisor, travelBlend = Parallax.travel(camera, screenW)
     local globalSizeScale = (starConfig and starConfig.sizeScaleGlobal) or 1.0
-    local maxStars = starConfig.maxStarsPerFrame or 6000
-    local margin = 350 -- Margen de seguridad generoso para evitar pop-in / parpadeo en bordes
+    local maxStars = math.max(0, math.floor(math.min(starConfig.maxStarsPerFrame or 6000, starConfig.budgetMax or 20000)))
 
     local sizePixels = MapConfig.chunk.size * MapConfig.chunk.tileSize
     local stride = sizePixels + (MapConfig.chunk.spacing or 0)
     local strideScaled = chunkInfo.strideScaled or (stride * worldScale)
 
     local visibleCount = 0
+    local totalStars = 0
+
+    local function submit(star, screenX, screenY, projectionZoom, opacity, chunkRank, sIdx, parallax)
+        local depth = star.depth or 0.5
+        local screenRadius = StarProfile.radius((star.size or 1) * globalSizeScale * worldScale * projectionZoom)
+        local halfQuad = StarProfile.diameter(screenRadius, 1) * 0.5
+        -- La huella máxima mantiene el mismo catálogo al cambiar el detalle.
+        if (screenX + halfQuad >= 0) and (screenX - halfQuad <= screenW) and
+           (screenY + halfQuad >= 0) and (screenY - halfQuad <= screenH) then
+            visibleCount = visibleCount + 1
+            local entry = pool[visibleCount]
+            if not entry then
+                entry = {}
+                pool[visibleCount] = entry
+            end
+            drawList[visibleCount] = entry
+            entry.star = star
+            entry.x = screenX
+            entry.y = screenY
+            entry.s = StarProfile.diameter(screenRadius, detail)
+            entry.opacity = opacity
+            entry.parallax = parallax
+            entry.screenRadius = screenRadius
+            entry.depth = depth
+
+            entry.priority = math.floor(StarCatalogue.rank(chunkRank, sIdx) * 128 / 2147483647)
+                + (StarCatalogue.prominent(star) and 0 or 128)
+                + (star._lastStarPass == lastPass and 0 or 256)
+        end
+    end
 
     local function processChunk(chunkX, chunkY)
-        local chunk = getChunkFunc(chunkX, chunkY)
-        if not chunk then return false end
-        local stars = (chunk.objects and chunk.objects.stars) or chunk.stars
-        if not stars or type(stars) ~= "table" then return false end
-
-        local chunkBaseX = chunkX * strideScaled
-        local chunkBaseY = chunkY * strideScaled
-
-        for sIdx = 1, #stars do
-            local star = stars[sIdx]
-            local starType = star.type or 1
-            if starType >= 1 then
-                local worldX = chunkBaseX + (star.x or 0) * worldScale
-                local worldY = chunkBaseY + (star.y or 0) * worldScale
-                local depth = star.depth or 0.5
-                local baseSizeWorld = (star.size or 1) * globalSizeScale
-                local screenRadius = (baseSizeWorld * worldScale) * camZoom
-                local quadSize = math.max(4, screenRadius * instancedSizeScale * 4.0)
-                local halfQuad = quadSize * 0.5
-
-                -- Proyección en pantalla con paralaje relativo exacto (inmune a distancias infinitas)
-                local depthFactor = (1.0 - depth)
-                local relX = worldX - camX
-                local relY = worldY - camY
-                local parallaxRelX = relX * (1.0 + depthFactor * parallaxStrength)
-                local parallaxRelY = relY * (1.0 + depthFactor * parallaxStrength)
-                local screenX = parallaxRelX * camZoom + halfW
-                local screenY = parallaxRelY * camZoom + halfH
-
-                -- Comprobación AABB en viewport con margen amplio
-                if (screenX + halfQuad >= -margin) and (screenX - halfQuad <= screenW + margin) and
-                   (screenY + halfQuad >= -margin) and (screenY - halfQuad <= screenH + margin) then
-                    visibleCount = visibleCount + 1
-                    visibleStars[visibleCount] = star
-
-                    local entry = drawList[visibleCount - 1]
-                    if not entry then
-                        entry = {}
-                        drawList[visibleCount - 1] = entry
+        if worldSky and travelDivisor ~= 1 then return end
+        local chunk, opacity = getChunkFunc(chunkX, chunkY)
+        local stars = chunk and ((chunk.objects and chunk.objects.stars) or chunk.stars)
+        if not stars then return end
+        local chunkRank = ((MapRenderer.worldSeed or 0) + chunkX * 73856093 + chunkY * 19349663) % 2147483647
+        if worldSky then
+            -- Sólo los grupos pertenecen al mundo físico, incluida su fuente de luz.
+            if not stars.groupMembers then
+                stars.groupMembers = {}
+                for _, star in ipairs(stars) do
+                    if star.groupMember then table.insert(stars.groupMembers, star) end
+                end
+            end
+            stars = stars.groupMembers
+        end
+        totalStars = totalStars + #stars
+        if maxStars <= 0 then return end
+        local selected = not worldSky and StarCatalogue.selection(stars, chunkRank, fraction)
+        for i, star in ipairs(stars) do
+            if (star.type or 1) >= 1 and (not selected or selected[i]) then
+                local factor, alpha = Parallax.localFactor(star), opacity or 1
+                if worldSky and star.groupX then
+                    local owner, ownerAlpha = chunk, opacity
+                    if star.groupX ~= chunkX or star.groupY ~= chunkY then
+                        owner, ownerAlpha = getChunkFunc(star.groupX, star.groupY)
                     end
-                    entry.x = screenX
-                    entry.y = screenY
-                    entry.s = quadSize
-                    entry.screenRadius = screenRadius
-                    entry.depth = depth
-
-                    if visibleCount >= maxStars then return true end
+                    local catalogue = owner and ((owner.objects and owner.objects.stars) or owner.stars)
+                    if catalogue then
+                        factor = catalogue.lightParallax or factor
+                        alpha = math.min(alpha, ownerAlpha or 1)
+                    else
+                        alpha = 0
+                    end
+                end
+                if alpha > 0 then
+                    local x = (chunkX * strideScaled - camX + (star.x or 0) * worldScale) * factor
+                    local y = (chunkY * strideScaled - camY + (star.y or 0) * worldScale) * factor
+                    if worldSky then alpha = alpha * (1 - travelBlend) end
+                    submit(star, halfW + x * camZoom, halfH + y * camZoom, camZoom, alpha, chunkRank, i, factor)
                 end
             end
         end
-        return false
+    end
+
+    if worldSky and maxStars > 0 then
+        local cells = MapRenderer._skyCells
+        for kind, factor in ipairs(Parallax.planes) do
+            local scale = Parallax.planeZoom(camZoom, factor)
+            totalStars = totalStars + visitSkyPlane(camera, halfW, halfH, kind, scale, factor / travelDivisor,
+                1 - travelBlend, fraction, submit)
+            if travelBlend > 0 then
+                totalStars = totalStars + visitSkyPlane(camera, halfW, halfH, kind, scale,
+                    factor / (travelDivisor * Parallax.distanceStep), travelBlend, fraction, submit)
+            end
+        end
+        for key, cell in pairs(cells) do
+            if cell.lastPass ~= MapRenderer._starPass then cells[key] = nil end
+        end
     end
 
     -- Recorrer chunks según formato visibleChunks o límites rectangulares startX..endX
     if chunkInfo.visibleChunks and #chunkInfo.visibleChunks > 0 then
         for _, chunkData in ipairs(chunkInfo.visibleChunks) do
-            if processChunk(chunkData.chunkX, chunkData.chunkY) then break end
+            processChunk(chunkData.chunkX, chunkData.chunkY)
         end
     elseif chunkInfo.startX and chunkInfo.endX and chunkInfo.startY and chunkInfo.endY then
         for cy = chunkInfo.startY, chunkInfo.endY do
             for cx = chunkInfo.startX, chunkInfo.endX do
-                if processChunk(cx, cy) then break end
+                processChunk(cx, cy)
             end
-            if visibleCount >= maxStars then break end
         end
     else
         return false
     end
 
+    for i = visibleCount + 1, #drawList do
+        drawList[i] = nil
+        pool[i].star = nil
+    end
+    if visibleCount > maxStars then
+        limitStars(drawList, visibleCount, maxStars)
+        visibleCount = maxStars
+    end
     if visibleCount == 0 then
-        return true, 0
+        return true, 0, totalStars
     end
 
+    for i = 1, visibleCount do drawList[i].star._lastStarPass = MapRenderer._starPass end
+    if not starConfig.useInstancedShader then return false, visibleCount, totalStars end
+
     -- Inicializar buffer para la cantidad exacta de estrellas visibles
-    StarfieldInstanced.beginBuildStarData(visibleCount)
-    local TwinkleManager = require 'src.utils.twinkle_manager'
-    TwinkleManager.update(time, zoom)
+    if not StarfieldInstanced.getShader() or not StarfieldInstanced.beginBuildStarData(visibleCount) then
+        return false, visibleCount, totalStars
+    end
 
     -- Escribir datos de las estrellas visibles directamente a ImageData (0 allocations)
     for i = 1, visibleCount do
-        local star = visibleStars[i]
-        local entry = drawList[i - 1]
+        local entry = drawList[i]
+        local star = entry.star
         local starType = star.type or 1
 
-        -- Twinkle precomputado compartido por tipo/fase
-        local phaseBin = TwinkleManager.phaseBin(star.twinkle or 0)
-        local twinkleIntensity = TwinkleManager.getTwinkle(starType, phaseBin)
-
-        -- Pulse precomputado compartido
-        local pBin = TwinkleManager.phaseBin(star.pulseOffset or (star.pulsePhase or 0))
-        local pulseIntensity = TwinkleManager.getPulse(starType, pBin)
+        local twinkleIntensity, pulseIntensity = TwinkleManager.sample(star, starConfig.twinkleEnabled)
 
         -- Color y brillo
-        local color = star.color or {1, 1, 1, 1}
-        local brightnessRaw = (star.brightness or 1) * twinkleIntensity * pulseIntensity
-        local brightnessNorm = math.max(0.0, math.min(1.0, brightnessRaw))
-
+        local color = star.color or defaultStarColor
         local starIndex = i - 1
         StarfieldInstanced.writeStarDataDirect(
             starIndex,
             entry.x, entry.y, entry.screenRadius, starType,
-            entry.depth, brightnessNorm, twinkleIntensity, pulseIntensity,
-            color[1] or 1, color[2] or 1, color[3] or 1, color[4] or 1
+            entry.depth, star.brightness or 1, twinkleIntensity, pulseIntensity,
+            color[1] or 1, color[2] or 1, color[3] or 1, (color[4] or 1) * entry.opacity
         )
-        star._sfIndex = starIndex
     end
 
-    -- Limpiar referencias residuales en visibleStars para evitar retención de memoria
-    for i = visibleCount + 1, #visibleStars do
-        visibleStars[i] = nil
-    end
-
-    StarfieldInstanced.endBuildStarData()
-
-    -- Guardar tiempo de construcción
-    MapRenderer._perf = MapRenderer._perf or {}
-    MapRenderer._perf.instancedBuildMs = (love.timer.getTime() - t0_build) * 1000.0
-    return true, visibleCount
+    local uploaded = StarfieldInstanced.endBuildStarData()
+    return uploaded, visibleCount, totalStars
 end
 
--- Dibujar estrellas con efectos mejorados
--- Pools reutilizables a nivel de módulo para el renderizado fallback de estrellas (0 allocations por frame en estado estable)
-local _starVisibleLayers = { {}, {}, {}, {}, {}, {} }   -- listas por capa (1..6)
-local _starInfoPool = {}                                -- registros {star, screenX, screenY, camera, dim}
-local _starInfoPoolUsed = 0
-local _nebulaCirclePool = {}                            -- registros de nebulosas proyectadas
-local _nebulaCircles = {}                               -- lista activa de nebulosas del frame
-local _nebulaCandidates = {}                            -- buffer de candidatos (consumido inmediatamente)
-local _filteredStars = {}                               -- buffer de estrellas filtradas por capa
-local _binItemPool = {}                                 -- registros {x, y, radius, segs} para bins de color
-local _binItemPoolUsed = 0
-
-local function acquireBinItem(x, y, radius, segs)
-    _binItemPoolUsed = _binItemPoolUsed + 1
-    local it = _binItemPool[_binItemPoolUsed]
-    if not it then
-        it = {}
-        _binItemPool[_binItemPoolUsed] = it
+-- La ruta tradicional conserva la atenuación de las estrellas situadas detrás del gas.
+local projectedNebulae = {}
+local function projectNebulae(chunkInfo, camera, getChunk)
+    local count = 0
+    local midX = (camera.screenWidth or love.graphics.getWidth()) / 2
+    local midY = (camera.screenHeight or love.graphics.getHeight()) / 2
+    local scale = MapConfig.chunk.worldScale or 1
+    local function project(x, y)
+        local chunk = getChunk(x, y)
+        local nebulae = chunk and chunk.objects and chunk.objects.nebulae
+        for i = 1, nebulae and #nebulae or 0 do
+            local n = nebulae[i]
+            local parallax = math.max(0, math.min(1, n.parallax or 0.85))
+            local wx, wy = (x * STRIDE + n.x) * scale, (y * STRIDE + n.y) * scale
+            count = count + 1
+            local c = projectedNebulae[count] or {}
+            projectedNebulae[count] = c
+            c.x = ((wx - camera.x) * parallax) * (camera.zoom or 1) + midX
+            c.y = ((wy - camera.y) * parallax) * (camera.zoom or 1) + midY
+            c.radius, c.parallax = (n.size or 140) * (camera.zoom or 1) * 1.12, parallax
+        end
     end
-    it.x, it.y, it.radius, it.segs = x, y, radius, segs
-    return it
+    if chunkInfo.visibleChunks and #chunkInfo.visibleChunks > 0 then
+        for _, c in ipairs(chunkInfo.visibleChunks) do project(c.chunkX, c.chunkY) end
+    else
+        for y = chunkInfo.startY, chunkInfo.endY do
+            for x = chunkInfo.startX, chunkInfo.endX do project(x, y) end
+        end
+    end
+    return count
 end
 
-local function clearArray(t)
-    for i = #t, 1, -1 do t[i] = nil end
+local function transmission(entry, count)
+    local depth = entry.parallax
+    local dim = 1
+    for i = 1, count do
+        local n = projectedNebulae[i]
+        if depth + 0.01 < n.parallax and n.radius > 0 then
+            local dx, dy = entry.x - n.x, entry.y - n.y
+            local cover = math.max(0, 1 - math.sqrt(dx * dx + dy * dy) / n.radius)
+            dim = math.min(dim, 1 - 0.75 * cover * math.min(1, (n.parallax - depth) * 2))
+        end
+    end
+    return math.max(0.35, dim)
 end
 
-function MapRenderer.drawEnhancedStars(chunkInfo, camera, getChunkFunc, starConfig)
-    -- Configurar uniforms globales una sola vez por frame (si instanced activo)
-    if starConfig and starConfig.useInstancedShader and StarfieldInstanced and StarfieldInstanced.setGlobals then
-        StarfieldInstanced.setGlobals({
-            camera = camera,
-            zoom = camera and camera.zoom or 1.0,
-            worldScale = MapConfig.chunk and (MapConfig.chunk.worldScale or 1.0) or 1.0,
-            viewportSize = {camera.screenWidth or love.graphics.getWidth(), camera.screenHeight or love.graphics.getHeight()},
-            time = love.timer.getTime(),
-            parallaxStrength = starConfig and starConfig.parallaxStrength or 0.2,
-            twinkleEnabled = (MapConfig.stars and MapConfig.stars.twinkleEnabled) ~= false,
-            enhancedEffects = (MapConfig.stars and MapConfig.stars.enhancedEffects) ~= false
-        })
-    end
-
-    -- NUEVO: Intentar usar buffer instanced primero
-    if starConfig and starConfig.useInstancedShader then
-        local bufferBuilt, starCount = MapRenderer.buildInstancedStarBuffer(chunkInfo, camera, getChunkFunc, starConfig)
-        if bufferBuilt then
-            if starCount > 0 then
-                -- Dibujar todas las estrellas del buffer de una vez con batching (1 draw call)
-                love.graphics.push()
-                love.graphics.origin()
-                if StarfieldInstanced.getShader and StarfieldInstanced.getShader() then
-                    local t0_draw = love.timer.getTime()
-                    StarfieldInstanced.beginBatchDraw(starCount)
-                    for i = 0, starCount - 1 do
-                        local info = MapRenderer._instancedDrawList and MapRenderer._instancedDrawList[i]
-                        if info then
-                            StarfieldInstanced.drawStarQuadRaw(i, info.x, info.y, info.s)
-                        end
-                    end
-                    StarfieldInstanced.endBatchDraw()
-                    MapRenderer._perf = MapRenderer._perf or {}
-                    MapRenderer._perf.instancedDrawMs = (love.timer.getTime() - t0_draw) * 1000.0
-                end
-                love.graphics.pop()
-            end
-            
-            -- Ajuste dinámico de presupuesto si excede tiempo objetivo
-            local totalMs = (MapRenderer._perf and (MapRenderer._perf.instancedBuildMs or 0) + (MapRenderer._perf.instancedDrawMs or 0)) or 0
-            if MapRenderer.adjustStarBudget then
-                MapRenderer.adjustStarBudget(totalMs)
-            end
-            return starCount, starCount
+local function drawPoint(star, x, y, radius, detail, enabled, opacity, shader)
+    local tint = star.color or defaultStarColor
+    local coreFlux, haloScale = TwinkleManager.sample(star, enabled)
+    local brightness = star.brightness or 1
+    local alpha = (tint[4] or 1) * opacity
+    if shader then
+        love.graphics.setColor(tint[1], tint[2], tint[3], alpha)
+        StarShader.drawWorldStar(x, y, radius, star.type or 1, brightness, coreFlux, detail, haloScale)
+    else
+        -- El texel con filtro lineal mantiene cobertura al pasar entre centros de píxeles.
+        local width = math.sqrt(1 + radius * radius * 0.35)
+        if brightness > 1.14 then
+            local haloWidth = width * (1.6 + 0.65 * detail) * haloScale
+            love.graphics.setColor(tint[1], tint[2], tint[3], alpha * 0.21 * haloScale)
+            love.graphics.draw(microStarImage, x, y, 0, haloWidth, haloWidth, 1.5, 1.5)
         end
+        love.graphics.setColor(tint[1], tint[2], tint[3], alpha * coreFlux * math.min(1, brightness * 0.76))
+        love.graphics.draw(microStarImage, x, y, 0, width, width, 1.5, 1.5)
     end
-    
-    -- Fallback: renderizado tradicional
-    MapRenderer._perf = MapRenderer._perf or {}
-    MapRenderer._perf.fallbackStart = love.timer.getTime()
-    local time = love.timer.getTime()
-    local starsRendered = 0
-    -- Limitar por configuración (sin tope duro adicional)
-    local maxStarsPerFrame = starConfig.maxStarsPerFrame or 5000
-    -- Obtener la posición de la cámara en el espacio de juego
-    local cameraX, cameraY = camera.x, camera.y
-    local parallaxStrength = starConfig.parallaxStrength or 0.2
-    -- Config profunda (4 capas) - usar la clave correcta 'deepLayers'
-    local deepLayers = (starConfig and starConfig.deepLayers) or {
-        { threshold = 0.90,  parallaxScale = 0.08, sizeScale = 0.25 },
-        { threshold = 0.945, parallaxScale = 0.15, sizeScale = 0.35 },
-        { threshold = 0.980, parallaxScale = 0.20, sizeScale = 0.45 },
-        { threshold = 0.995, parallaxScale = 0.30, sizeScale = 0.60 }
-    }
-    -- NUEVO: escala global de tamaño para todas las estrellas
-    local globalSizeScale = (starConfig and starConfig.sizeScaleGlobal) or 1.0
-    local screenWidth, screenHeight = love.graphics.getDimensions()
-    local margin = 1000 -- Margen más grande para precarga suave
-    local visibleStars = _starVisibleLayers
-    for l = 1, 6 do clearArray(visibleStars[l]) end
-    _starInfoPoolUsed = 0
-    _binItemPoolUsed = 0
-    local totalStars = 0
-    
-    -- Asegurar que la cámara tenga dimensiones actualizadas
-    if not camera.screenWidth or not camera.screenHeight then
-        camera:updateScreenDimensions()
-    end
-    
-    -- Obtener la posición del jugador para el efecto de paralaje
-    local playerX, playerY = cameraX, cameraY
-    
-    -- Chunks visibles basados en chunkInfo unificado
-    local chunkSize = STRIDE * MapConfig.chunk.worldScale
-    local viewportLeft = (chunkInfo and chunkInfo.worldLeft) or (camera._frustum and camera._frustum.left) or -100000
-    local viewportTop = (chunkInfo and chunkInfo.worldTop) or (camera._frustum and camera._frustum.top) or -100000
-    local viewportRight = (chunkInfo and chunkInfo.worldRight) or (camera._frustum and camera._frustum.right) or 100000
-    local viewportBottom = (chunkInfo and chunkInfo.worldBottom) or (camera._frustum and camera._frustum.bottom) or 100000
+end
 
-    local startChunkX = chunkInfo.startX
-    local endChunkX = chunkInfo.endX
-    local startChunkY = chunkInfo.startY
-    local endChunkY = chunkInfo.endY
-    -- Precalcular proyección en pantalla de nebulosas visibles para atenuar estrellas detrás
-    local function clamp(x, a, b) return (x < a) and a or ((x > b) and b or x) end
-    local nebulaCircles = _nebulaCircles
-    clearArray(nebulaCircles)
-    local nebulaPoolUsed = 0
-    do
-        local zoom = camera and camera.zoom or 1
-        -- Reutilizamos STRIDE y worldScale como en NebulaRenderer
-        for cy = startChunkY, endChunkY do
-            for cx = startChunkX, endChunkX do
-                local chunk = getChunkFunc(cx, cy)
-                if chunk and chunk.objects and chunk.objects.nebulae and #chunk.objects.nebulae > 0 then
-                    local baseWorldX = cx * STRIDE * MapConfig.chunk.worldScale
-                    local baseWorldY = cy * STRIDE * MapConfig.chunk.worldScale
-                    for i = 1, #chunk.objects.nebulae do
-                        local n = chunk.objects.nebulae[i]
-                        local wx = baseWorldX + n.x * MapConfig.chunk.worldScale
-                        local wy = baseWorldY + n.y * MapConfig.chunk.worldScale
-                        local par = clamp(n.parallax or 0.85, 0.0, 1.0)
-                        -- worldToScreenParallax inline
-                        local px = camera.x + (wx - camera.x) * par
-                        local py = camera.y + (wy - camera.y) * par
-                        local sx, sy = camera:worldToScreen(px, py)
-                        local radiusPx = (n.size or 140) * zoom
-                        nebulaPoolUsed = nebulaPoolUsed + 1
-                        local c = _nebulaCirclePool[nebulaPoolUsed]
-                        if not c then
-                            c = {}
-                            _nebulaCirclePool[nebulaPoolUsed] = c
-                        end
-                        c.sx, c.sy, c.radius, c.parallax = sx, sy, radiusPx, par
-                        c.intensity = n.intensity or 0.6
-                        nebulaCircles[#nebulaCircles + 1] = c
-                    end
-                end
-            end
-        end
-    end
-    -- Índice espacial en pantalla para nebulosas (grid)
-    local spatialIndex
-    local getNebulaCandidatesAt
-    do
-        -- Aumentar el tamaño de celda al máximo posible para evitar pop-in brusco
-        -- Usamos el mayor de ancho/alto del viewport, creando 1–2 celdas como máximo
-        local cellSize = math.max(screenWidth, screenHeight)
-        local cols = math.max(1, math.ceil(screenWidth / cellSize))
-        local rows = math.max(1, math.ceil(screenHeight / cellSize))
-        spatialIndex = { cellSize = cellSize, cols = cols, rows = rows, grid = {} }
-        for r = 1, rows do spatialIndex.grid[r] = {} end
-        local function addCircle(c)
-            local cx1 = math.max(1, math.floor((c.sx - c.radius) / cellSize) + 1)
-            local cy1 = math.max(1, math.floor((c.sy - c.radius) / cellSize) + 1)
-            local cx2 = math.min(cols, math.floor((c.sx + c.radius) / cellSize) + 1)
-            local cy2 = math.min(rows, math.floor((c.sy + c.radius) / cellSize) + 1)
-            for gy = cy1, cy2 do
-                for gx = cx1, cx2 do
-                    local row = spatialIndex.grid[gy]
-                    row[gx] = row[gx] or {}
-                    local cell = row[gx]
-                    cell[#cell + 1] = c
-                end
-            end
-        end
-        for i = 1, #nebulaCircles do addCircle(nebulaCircles[i]) end
-        getNebulaCandidatesAt = function(sx, sy)
-            local gx = math.floor(sx / cellSize) + 1
-            local gy = math.floor(sy / cellSize) + 1
-            if gy < 1 or gy > rows or gx < 1 or gx > cols then
-                return nebulaCircles
-            end
-            local candidates = _nebulaCandidates
-            clearArray(candidates)
-            -- Expandir vecindad de búsqueda para suavizar transiciones en bordes
-            for oy = -2, 2 do
-                local row = spatialIndex.grid[gy + oy]
-                if row then
-                    for ox = -2, 2 do
-                        local cell = row[gx + ox]
-                        if cell then
-                            for j = 1, #cell do candidates[#candidates + 1] = cell[j] end
-                        end
-                    end
-                end
-            end
-            return candidates
-        end
-    end
-    -- Calcula factor de atenuación [0.35..1] según proximidad y si la estrella está “detrás”
-    local function computeNebulaDimmingFactor(starScreenX, starScreenY, starDepth)
-        local candidates = (getNebulaCandidatesAt and getNebulaCandidatesAt(starScreenX, starScreenY)) or nebulaCircles
-        if #candidates == 0 then return 1.0 end
-        -- Aproximación de parallax de estrella (profundidad -> menos parallax cuanto más “detrás”)
-        local depth = clamp(starDepth or 0.5, 0.0, 1.0)
-        local starPar = 0.60 + (1.0 - depth) * 0.40  -- ~[0.60..1.0]
-        local best = 0.0
-        for i = 1, #candidates do
-            local n = candidates[i]
-            -- Detrás si la estrella tiene parallax menor que la nebulosa (con margen)
-            if starPar < (n.parallax - 0.01) then
-                local dx = starScreenX - n.sx
-                local dy = starScreenY - n.sy
-                local dist = math.sqrt(dx * dx + dy * dy)
-                local norm = dist / (n.radius * 1.12)  -- leve colchón
-                if norm <= 1.25 then
-                    local coverage = math.max(0.0, 1.0 - norm) -- 1 en centro, 0 fuera
-                    local parallaxDelta = clamp((n.parallax - starPar) / 0.5, 0.0, 1.0)
-                    -- Ponderar por delta de parallax (más detrás => más atenuación)
-                    local influence = coverage * parallaxDelta
-                    if influence > best then best = influence end
-                end
-            end
-        end
-        if best <= 0.0 then return 1.0 end
-        -- Atenuar hasta 75% según influencia, con un mínimo del 35% de brillo
-        local dim = 1.0 - best * 0.75
-        return clamp(dim, 0.35, 1.0)
-    end
-    -- Recorrer solo los chunks visibles (idéntico a otros renderers)
-    for chunkY = startChunkY, endChunkY do
-        for chunkX = startChunkX, endChunkX do
-            local chunk = getChunkFunc(chunkX, chunkY)
-            if chunk and chunk.objects and chunk.objects.stars then
-                local chunkBaseX = chunkX * chunkSize
-                local chunkBaseY = chunkY * chunkSize
+function MapRenderer.drawEnhancedStars(chunkInfo, camera, getChunkFunc, starConfig, worldSky)
+    local buildStart = love.timer.getTime()
+    local uploaded, count, total = MapRenderer.buildInstancedStarBuffer(chunkInfo, camera, getChunkFunc, starConfig, worldSky)
+    local started = love.timer.getTime()
+    local perf = MapRenderer._perf
+    perf.instancedBuildMs, perf.instancedDrawMs, perf.fallbackMs = (started - buildStart) * 1000, 0, 0
+    if not count or count == 0 then return 0, total or 0 end
 
-                local chunkStars = chunk.objects.stars
-                for si = 1, #chunkStars do
-                    local star = chunkStars[si]
-                    totalStars = totalStars + 1
-                    -- Las estrellas tipo 1 se descartan en el render final: omitirlas antes de proyectarlas
-                    if (star.type or 1) > 1 then
-                    local worldX = chunkBaseX + star.x * MapConfig.chunk.worldScale
-                    local worldY = chunkBaseY + star.y * MapConfig.chunk.worldScale
-
-                    -- Usar el tipo de estrella como capa (NO sobrescribir con depth)
-                    local layerId = star.type or 1
-                    local localParallaxStrength = parallaxStrength
-                    local sizeScaleExtra = 1.0
-
-                    -- Aplicar escalados basados en profundidad SIN cambiar la capa
-                    if star.depth then
-                        if deepLayers[4] and star.depth >= deepLayers[4].threshold then
-                            localParallaxStrength = parallaxStrength * (deepLayers[4].parallaxScale or 0.30)
-                            sizeScaleExtra = deepLayers[4].sizeScale or 0.60
-                        elseif deepLayers[3] and star.depth >= deepLayers[3].threshold then
-                            localParallaxStrength = parallaxStrength * (deepLayers[3].parallaxScale or 0.20)
-                            sizeScaleExtra = deepLayers[3].sizeScale or 0.45
-                        elseif deepLayers[2] and star.depth >= deepLayers[2].threshold then
-                            localParallaxStrength = parallaxStrength * (deepLayers[2].parallaxScale or 0.15)
-                            sizeScaleExtra = deepLayers[2].sizeScale or 0.35
-                        elseif deepLayers[1] and star.depth >= deepLayers[1].threshold then
-                            localParallaxStrength = parallaxStrength * (deepLayers[1].parallaxScale or 0.08)
-                            sizeScaleExtra = deepLayers[1].sizeScale or 0.25
-                        end
-                    end
-
-                    -- Aplicar efecto de paralaje
-                    if parallaxStrength > 0 then
-                        local depth = star.depth or 0.5
-                        local depthFactor = (1.0 - depth) * 1.5
-                        local relX = worldX - playerX
-                        local relY = worldY - playerY
-                        worldX = playerX + relX * (1 + depthFactor * localParallaxStrength)
-                        worldY = playerY + relY * (1 + depthFactor * localParallaxStrength)
-                    end
-
-                    if worldX >= viewportLeft and worldX <= viewportRight and
-                       worldY >= viewportTop and worldY <= viewportBottom then
-                        local screenX, screenY = camera:worldToScreen(worldX, worldY)
-                        local depth = star.depth or 0.5
-                        local baseSize = math.max(0.5, star.size or 1)
-                        local sizeMultiplier = 0.3 + (1.0 - depth) * 0.7
-                        local starSize = baseSize * 2.0 * (camera.zoom or 1.0) * sizeMultiplier * (sizeScaleExtra or 1.0) * (globalSizeScale or 1.0)
-
-                        if screenX + starSize >= -margin and screenX - starSize <= screenWidth + margin and
-                           screenY + starSize >= -margin and screenY - starSize <= screenHeight + margin then
-                            screenX = math.max(-margin, math.min(screenWidth + margin, screenX))
-                            screenY = math.max(-margin, math.min(screenHeight + margin, screenY))
-
-                            if sizeScaleExtra ~= 1.0 then
-                                star._sizeScaleExtra = sizeScaleExtra
-                            else
-                                star._sizeScaleExtra = nil
-                            end
-                            
-                            -- A: evitar table.insert, usar asignación indexada
-                            local list = visibleStars[layerId]
-                            if list then
-                            _starInfoPoolUsed = _starInfoPoolUsed + 1
-                            local info = _starInfoPool[_starInfoPoolUsed]
-                            if not info then
-                                info = {}
-                                _starInfoPool[_starInfoPoolUsed] = info
-                            end
-                            info.star = star
-                            info.screenX = screenX
-                            info.screenY = screenY
-                            info.camera = camera
-                            info.dim = computeNebulaDimmingFactor(screenX, screenY, depth)
-                            list[#list + 1] = info
-                            end
-                        end
-                    end
-                    end
-                end
-            end
-        end
-    end
-
-    -- Preparar espacio de pantalla y batching (una sola vez) y activar shader
-    -- Preparar espacio de pantalla y batching (una sola vez)
-    love.graphics.push()
+    local detail = effectDetail(starConfig)
+    love.graphics.push("all")
     love.graphics.origin()
-    local usingStarShader = (starConfig.enhancedEffects and StarShader and StarShader.getShader and StarShader.getShader())
-    if usingStarShader and StarShader.begin then
-        StarShader.begin()
-    end
-
-    -- Helper: cuantización de color (B: bins de color)
-    local function quantizeColor(r, g, b, a)
-        local levels = (MapConfig.stars and MapConfig.stars.colorBinLevels) or 12
-        local rq = math.floor(math.max(0, math.min(1, r)) * (levels - 1) + 0.5)
-        local gq = math.floor(math.max(0, math.min(1, g)) * (levels - 1) + 0.5)
-        local bq = math.floor(math.max(0, math.min(1, b)) * (levels - 1) + 0.5)
-        local aq = math.floor(math.max(0, math.min(1, a or 1)) * (levels - 1) + 0.5)
-        return rq .. "|" .. gq .. "|" .. bq .. "|" .. aq
-    end
-
-    -- Helper: dibujar una capa agrupando por tipo (y por color cuando no hay shader)
-    local function drawLayerGroupedByType(layerStars)
-        -- Ordenar por profundidad para mantener estética
-        table.sort(layerStars, function(a, b)
-            return (a.star.depth or 0.5) > (b.star.depth or 0.5)
-        end)
-
-        -- A: Pooling de agrupación por tipo con ARRAY FIJO (1 a 6)
-        local starsByType = MapRenderer._tmpStarsByType or { {}, {}, {}, {}, {}, {} }
-        MapRenderer._tmpStarsByType = starsByType
-        
-        -- Limpiar listas, NO las claves (usamos 1-6 fijos)
-        for i=1, 6 do
-             local list = starsByType[i]
-             if not list then list = {}; starsByType[i] = list end
-             -- Limpieza rápida
-             for j=1, #list do list[j] = nil end
+    if uploaded and StarfieldInstanced.beginBatchDraw(count) then
+        StarfieldInstanced.setGlobals({enhancedEffects = true, effectDetail = detail})
+        for i = 1, count do
+            local entry = MapRenderer._instancedDrawList[i]
+            StarfieldInstanced.drawStarQuadRaw(i - 1, entry.x, entry.y, entry.s)
         end
-
-        -- Agrupar por tipo (1-6)
-        for i = 1, #layerStars do
-            local info = layerStars[i]
-            local t = info.star.type or 1
-            if t < 1 or t > 6 then t = 1 end
-            local list = starsByType[t]
-            list[#list + 1] = info
+        StarfieldInstanced.endBatchDraw()
+        perf.instancedDrawMs = (love.timer.getTime() - started) * 1000
+    else
+        local nebulaCount = not starConfig.useInstancedShader and projectNebulae(chunkInfo, camera, getChunkFunc) or 0
+        local shader = StarShader.getShader()
+        love.graphics.setShader(shader or nil)
+        love.graphics.setBlendMode("add", "alphamultiply")
+        for i = 1, count do
+            local entry = MapRenderer._instancedDrawList[i]
+            drawPoint(entry.star, entry.x, entry.y, entry.screenRadius, detail, starConfig.twinkleEnabled,
+                entry.opacity * transmission(entry, nebulaCount), shader)
         end
-
-        -- Iterar tipos en orden numérico (1 a 6) - SIN PAIRS
-        for t = 1, 6 do
-            local list = starsByType[t]
-            if #list > 0 then
-                if usingStarShader and StarShader.setType then
-                    StarShader.setType(t)
-                end
-
-                if usingStarShader then
-                    -- Ruta con shader (como antes)
-                    for i = 1, #list do
-                        if starsRendered >= maxStarsPerFrame then return end
-                        local starInfo = list[i]
-                        MapRenderer.drawAdvancedStar(
-                            starInfo.star,
-                            starInfo.screenX,
-                            starInfo.screenY,
-                            time,
-                            starConfig,
-                            starInfo.camera or camera,
-                            true,                                 -- inScreenSpace
-                            starInfo.star._sizeScaleExtra,        -- sizeScaleExtra
-                            true,
-                            starInfo.dim or 1.0 -- uniformsPreset: ya fijados por tipo
-                        )
-                        starsRendered = starsRendered + 1
-                    end
-                else
-                    -- B: Ruta sin shader: agrupar por color bin y minimizar setColor
-                    if t == 4 then
-                        -- Tipo complejo: mantener ruta por estrella para preservar estética
-                        for i = 1, #list do
-                            if starsRendered >= maxStarsPerFrame then return end
-                            local starInfo = list[i]
-                            MapRenderer.drawAdvancedStar(
-                                starInfo.star,
-                                starInfo.screenX,
-                                starInfo.screenY,
-                                time,
-                                starConfig,
-                                starInfo.camera or camera,
-                                true
-                            )
-                            starsRendered = starsRendered + 1
-                        end
-                    else
-                        -- Tipos simples: dos fases (glow y cuerpo principal), agrupando por color bin
-                        local binsGlow = MapRenderer._tmpColorBinsGlow or {}
-                        MapRenderer._tmpColorBinsGlow = binsGlow
-                        for k, arr in pairs(binsGlow) do
-                            if type(arr) == "table" then
-                                for i2 = 1, #arr do arr[i2] = nil end
-                            end
-                            binsGlow[k] = nil
-                        end
-
-                        local binsMain = MapRenderer._tmpColorBinsMain or {}
-                        MapRenderer._tmpColorBinsMain = binsMain
-                        for k, arr in pairs(binsMain) do
-                            if type(arr) == "table" then
-                                for i2 = 1, #arr do arr[i2] = nil end
-                            end
-                            binsMain[k] = nil
-                        end
-
-                        -- Construir bins
-                        for i = 1, #list do
-                            local info = list[i]
-                            local star = info.star
-                            local color = star.color or { 1, 1, 1, 1 } or { 1, 1, 1, 1 }
-                            local dim = info.dim or 1.0
-                            local brightness = (star.brightness or 1) * dim
-                            local depth = star.depth or 0.5
-                            local baseSize = math.max(0.5, star.size or 1)
-                            local mult = 0.3 + (1.0 - depth) * 0.7
-                            local z = (camera.zoom or 1.0)
-                            local sizeScale = (star._sizeScaleExtra or 1.0)
-                            local size = baseSize * 2.0 * z * mult * sizeScale * dim
-
-                            -- Glow (solo si aplica: en tipo 1 y otros básicos cuando brightness alto)
-                            if t == 1 and brightness > 0.7 then
-                                local gr = color[1] * brightness * 0.3
-                                local gg = color[2] * brightness * 0.3
-                                local gb = color[3] * brightness * 0.3
-                                local ga = 0.2
-                                local keyG = quantizeColor(gr, gg, gb, ga)
-                                local arr = binsGlow[keyG]
-                                if not arr then
-                                    arr = {}
-                                    binsGlow[keyG] = arr
-                                end
-                                local idxG = #arr + 1
-                                arr[idxG] = acquireBinItem(info.screenX, info.screenY, size * 2, 8)
-                            elseif t ~= 1 then
-                                -- Tipos básicos (no 4, no 1): siempre dibujan un halo
-                                local gr = color[1] * brightness * 0.3
-                                local gg = color[2] * brightness * 0.3
-                                local gb = color[3] * brightness * 0.3
-                                local ga = 0.3
-                                local keyG = quantizeColor(gr, gg, gb, ga)
-                                local arr = binsGlow[keyG]
-                                if not arr then
-                                    arr = {}
-                                    binsGlow[keyG] = arr
-                                end
-                                local idxG = #arr + 1
-                                arr[idxG] = acquireBinItem(info.screenX, info.screenY, size * 2, 12)
-                            end
-
-                            -- Cuerpo principal
-                            local mr = color[1] * brightness
-                            local mg = color[2] * brightness
-                            local mb = color[3] * brightness
-                            local ma = (color[4] or 1.0)
-                            local keyM = quantizeColor(mr, mg, mb, ma)
-                            local arrM = binsMain[keyM]
-                            if not arrM then
-                                arrM = {}
-                                binsMain[keyM] = arrM
-                            end
-                            local idxM = #arrM + 1
-                            arrM[idxM] = acquireBinItem(info.screenX, info.screenY, size, 6)
-                        end
-
-                        -- Dibujar glows por bin (no incrementa starsRendered)
-                        local levels = (MapConfig.stars and MapConfig.stars.colorBinLevels) or 12
-                        for key, arr in pairs(binsGlow) do
-                            if #arr > 0 then
-                                -- Restaurar color desde la clave si se desea, pero basta con fijar color una vez (ya cuantizado)
-                                local rStr, gStr, bStr, aStr = key:match("^(%d+)|(%d+)|(%d+)|(%d+)$")
-                                local r = (tonumber(rStr) or 0) / (levels - 1)
-                                local g = (tonumber(gStr) or 0) / (levels - 1)
-                                local b = (tonumber(bStr) or 0) / (levels - 1)
-                                local a = (tonumber(aStr) or 0) / (levels - 1)
-                                love.graphics.setColor(r, g, b, a)
-                                for i = 1, #arr do
-                                    local it = arr[i]
-                                    love.graphics.circle("fill", it.x, it.y, it.radius, it.segs)
-                                end
-                            end
-                        end
-
-                        -- Dibujar cuerpo principal por bin (incrementa starsRendered)
-                        for key, arr in pairs(binsMain) do
-                            if #arr > 0 then
-                                if starsRendered >= maxStarsPerFrame then return end
-                                local rStr, gStr, bStr, aStr = key:match("^(%d+)|(%d+)|(%d+)|(%d+)$")
-                                local r = (tonumber(rStr) or 0) / (levels - 1)
-                                local g = (tonumber(gStr) or 0) / (levels - 1)
-                                local b = (tonumber(bStr) or 0) / (levels - 1)
-                                local a = (tonumber(aStr) or 0) / (levels - 1)
-                                love.graphics.setColor(r, g, b, a)
-                                for i = 1, #arr do
-                                    if starsRendered >= maxStarsPerFrame then break end
-                                    local it = arr[i]
-                                    love.graphics.circle("fill", it.x, it.y, it.radius, it.segs)
-                                    starsRendered = starsRendered + 1
-                                end
-                            end
-                        end
-                    end
-                end
-            end
-        end
-    end
-
-    -- Medir tiempo de renderizado en fallback y ajustar presupuesto
-    MapRenderer._perf = MapRenderer._perf or {}
-    MapRenderer._perf.fallbackMs = (MapRenderer._perf.fallbackStart and (love.timer.getTime() - MapRenderer._perf.fallbackStart) * 1000.0) or (MapRenderer._perf.fallbackMs or 0)
-    local totalMs = (MapRenderer._perf.instancedBuildMs or 0) + (MapRenderer._perf.instancedDrawMs or 0) + (MapRenderer._perf.fallbackMs or 0)
-    if MapRenderer.adjustStarBudget then
-        MapRenderer.adjustStarBudget(totalMs)
-    end
-
-    -- Capas existentes (1..6) - Filtrar solo estrellas tipo 1 (las más pequeñas)
-    for layer = 1, 6 do
-        if #visibleStars[layer] > 0 then
-            -- Filtrar estrellas tipo 1 (las más pequeñas) antes de renderizar (buffer reutilizable)
-            local filteredStars = _filteredStars
-            clearArray(filteredStars)
-            for i = 1, #visibleStars[layer] do
-                local starInfo = visibleStars[layer][i]
-                -- Solo mantener estrellas tipo 2-6 (eliminar tipo 1)
-                if (starInfo.star.type or 1) > 1 then
-                    filteredStars[#filteredStars + 1] = starInfo
-                end
-            end
-
-            -- Solo renderizar si quedan estrellas después del filtro
-            if #filteredStars > 0 then
-                drawLayerGroupedByType(filteredStars)
-                if starsRendered >= maxStarsPerFrame then break end
-            end
-        end
-    end
-    
-    if usingStarShader and StarShader.finish then
-        StarShader.finish()
+        if shader then StarShader.finishWorldStars() end
+        perf.fallbackMs = (love.timer.getTime() - started) * 1000
     end
     love.graphics.pop()
-
-    return starsRendered, totalStars
+    return count, total
 end
 
 -- Ajuste dinámico de presupuesto de estrellas según tiempo total de fase
 MapRenderer._perf = MapRenderer._perf or {}
-function MapRenderer.adjustStarBudget(totalMs)
-    local cfg = MapConfig.stars or {}
-    local target = cfg.targetFrameTime or 0.0167
-    local current = cfg.maxStarsPerFrame or 5000
-    local minB = cfg.budgetMin or 1000
-    local maxB = cfg.budgetMax or 20000
-    local incF = cfg.budgetIncreaseFactor or 1.05
-    local decF = cfg.budgetDecreaseFactor or 0.90
-    local newBudget = current
-    if totalMs > (target * 1000.0) * 1.10 then
-        newBudget = math.max(minB, math.floor(current * decF))
-        -- Ajustar densidades de capas pequeñas si el frame excede el objetivo
-        MapRenderer._defaults = MapRenderer._defaults or {}
-        local d = MapRenderer._defaults
-        -- Guardar valores originales una sola vez
-        if not d.microMax then d.microMax = (MapConfig.stars.microStars and MapConfig.stars.microStars.maxCount) or 1000 end
-        if not d.small1Max then d.small1Max = (MapConfig.stars.smallStars and MapConfig.stars.smallStars.layer1 and MapConfig.stars.smallStars.layer1.maxCount) or 500 end
-        if not d.small2Max then d.small2Max = (MapConfig.stars.smallStars and MapConfig.stars.smallStars.layer2 and MapConfig.stars.smallStars.layer2.maxCount) or 350 end
-        -- Reducir hacia 700–800 en micro; 350/250 en small
-        if MapConfig.stars.microStars then
-            local cur = MapConfig.stars.microStars.maxCount or d.microMax
-            MapConfig.stars.microStars.maxCount = math.max(700, math.min(cur - 50, 800))
-        end
-        if MapConfig.stars.smallStars and MapConfig.stars.smallStars.layer1 then
-            local cur = MapConfig.stars.smallStars.layer1.maxCount or d.small1Max
-            MapConfig.stars.smallStars.layer1.maxCount = math.max(250, math.min(cur - 30, 350))
-        end
-        if MapConfig.stars.smallStars and MapConfig.stars.smallStars.layer2 then
-            local cur = MapConfig.stars.smallStars.layer2.maxCount or d.small2Max
-            MapConfig.stars.smallStars.layer2.maxCount = math.max(200, math.min(cur - 30, 250))
-        end
-    elseif totalMs < (target * 1000.0) * 0.80 then
-        newBudget = math.min(maxB, math.floor(current * incF))
-        -- Volver a subir lentamente densidades hacia valores originales
-        MapRenderer._defaults = MapRenderer._defaults or {}
-        local d = MapRenderer._defaults
-        if MapConfig.stars.microStars and d.microMax then
-            local cur = MapConfig.stars.microStars.maxCount or d.microMax
-            MapConfig.stars.microStars.maxCount = math.min(d.microMax, cur + 30)
-        end
-        if MapConfig.stars.smallStars and MapConfig.stars.smallStars.layer1 and d.small1Max then
-            local cur = MapConfig.stars.smallStars.layer1.maxCount or d.small1Max
-            MapConfig.stars.smallStars.layer1.maxCount = math.min(d.small1Max, cur + 20)
-        end
-        if MapConfig.stars.smallStars and MapConfig.stars.smallStars.layer2 and d.small2Max then
-            local cur = MapConfig.stars.smallStars.layer2.maxCount or d.small2Max
-            MapConfig.stars.smallStars.layer2.maxCount = math.min(d.small2Max, cur + 20)
-        end
+function MapRenderer.adjustStarBudget(starMs, frameDt)
+    frameDt = frameDt or love.timer.getDelta()
+    if frameDt <= 0 then return end
+    local cfg = MapConfig.stars
+    local step = math.min(0.05, frameDt) * 0.8
+    local difference = MapRenderer._targetStarDetail - MapRenderer.starEffectDetail
+    MapRenderer.starEffectDetail = MapRenderer.starEffectDetail + math.max(-step, math.min(step, difference))
+    local target = cfg.targetFrameTime * 1000
+    -- Una pausa o una carga aislada no debe reducir la calidad durante varios segundos.
+    local frameMs = math.min(frameDt * 1000, target * 3)
+    MapRenderer._budgetElapsed = MapRenderer._budgetElapsed + frameMs / 1000
+    MapRenderer._budgetCost = MapRenderer._budgetCost + math.min(math.max(frameMs, starMs), target * 3)
+    MapRenderer._budgetSamples = MapRenderer._budgetSamples + 1
+    if MapRenderer._budgetElapsed < 0.5 then return end
+
+    local average = MapRenderer._budgetCost / MapRenderer._budgetSamples
+    local scale = MapRenderer._targetStarDetail
+    if average > target * 1.10 then
+        scale = math.max(0, scale - (1 - cfg.budgetDecreaseFactor))
+    elseif average <= target * 1.03 then
+        scale = math.min(1, scale + (cfg.budgetIncreaseFactor - 1))
     end
-    if newBudget ~= current then
-        MapConfig.stars.maxStarsPerFrame = newBudget
-        MapConfig.rendering.maxStarsPerFrame = newBudget
-    end
+    MapRenderer._targetStarDetail = scale
+    MapRenderer._budgetElapsed, MapRenderer._budgetSamples, MapRenderer._budgetCost = 0, 0, 0
 end
 
-
-
--- Dibujar estrella individual con efectos avanzados
--- Ahora usa screenX y screenY que ya están en coordenadas de pantalla
-function MapRenderer.drawAdvancedStar(star, screenX, screenY, time, starConfig, camera, inScreenSpace, sizeScaleExtra, uniformsPreset, nebulaDim)
-    -- Evitar asignaciones innecesarias y reducir cambios de estado
-    local starType = star.type or 1
-    local zoom = (camera and camera.zoom or 1.0)
-
-    -- Calcular parpadeo individual (compartido para shader y fallback)
-    -- OPTIMIZACIÓN: Cache de twinkle con invalidación por tiempo y zoom
-    local twinkleIntensity
-    local cacheInterval = (MapConfig.stars and MapConfig.stars.twinkleCacheInterval) or 0.05
-    local lastCacheTime = star._twinkleCacheTime or -math.huge
-    local validCache = (star._twinkleCache ~= nil) and ((time - lastCacheTime) < cacheInterval) and (star._twinkleCacheZoom == zoom)
-    if validCache then
-        twinkleIntensity = star._twinkleCache
-    else
-        -- Aplicar slowdown por zoom al tiempo base para hacer el parpadeo más lento
-        local zoomSlowdown = (zoom and zoom > 1.2) and math.max(0.2, 1.0 / math.sqrt(zoom)) or 1.0
-        local adjustedTime = time * zoomSlowdown
-        local twinklePhase = adjustedTime * (star.twinkleSpeed or 1) + (star.twinkle or 0)
-        local angleIndex = math.floor(twinklePhase * 57.29) % 360
-        twinkleIntensity = 0.6 + 0.4 * MapRenderer.sinTable[angleIndex]
-        -- Actualizar cache
-        star._twinkleCache = twinkleIntensity
-        star._twinkleCacheTime = time
-        star._twinkleCacheZoom = zoom
-    end
-    local brightness = (star.brightness or 1)
-
-    -- NUEVO: aplicar factor de atenuación por nebulosa
-    nebulaDim = nebulaDim or 1.0
-    brightness = brightness * nebulaDim
-    twinkleIntensity = twinkleIntensity * nebulaDim
-    
-    -- Hacer que el parpadeo se vea más lento con mayor zoom
-    if camera and camera.zoom and camera.zoom > 1.2 then
-        local zoom = camera.zoom
-        local zoomSlowdown = math.max(0.2, 1.0 / math.sqrt(zoom)) -- Ralentizar más con mayor zoom
-        twinkleIntensity = twinkleIntensity * zoomSlowdown
-    end
-
-    local color = star.color
-    local localSizeScale = sizeScaleExtra or 1.0
-    -- NUEVO: factor global para todas las estrellas
-    local globalSizeScale = (starConfig and starConfig.sizeScaleGlobal) or 1.0
-    local size = (star.size * localSizeScale) * zoom * globalSizeScale
-
-    -- OPTIMIZADO: usar StarfieldInstanced con batching mejorado
-    if starConfig and starConfig.useInstancedShader and StarfieldInstanced and StarfieldInstanced.getShader and StarfieldInstanced.getShader() then
-        local screenRadius = size
-        -- Preferir buffer + índice si está disponible (más eficiente)
-        if StarfieldInstanced.hasStarData and StarfieldInstanced.hasStarData() and star._sfIndex ~= nil then
-            local s = math.max(2, (screenRadius or 8) * 4.0)
-            StarfieldInstanced.drawStarQuad(star._sfIndex, screenX, screenY, s)
-            return
-        end
-        -- Fallback optimizado: usar sistema de batching de uniforms
-        if StarfieldInstanced.drawStarWithUniforms then
-            StarfieldInstanced.drawStarWithUniforms(screenX, screenY, screenRadius, star, starConfig)
-            return
-        end
-    end
-
-    -- Ruta con shader: no cambiar color ni shader aquí, solo dibujar y salir
-    if starConfig.enhancedEffects and StarShader and StarShader.getShader then
-        local starShader = StarShader.getShader and StarShader.getShader() or nil
-        if starShader then
-            local adjustedSize = size * 0.8
-
-            if not inScreenSpace then
-                love.graphics.push()
-                love.graphics.origin()
-            end
-
-            local currentShader = love.graphics.getShader and love.graphics.getShader() or nil
-            local shaderActive = (currentShader == starShader)
-
-            if shaderActive then
-                if uniformsPreset and StarShader.drawStarBatchedNoUniforms then
-                    StarShader.drawStarBatchedNoUniforms(screenX, screenY, adjustedSize, color, brightness, twinkleIntensity, starType)
-                elseif StarShader.drawStarWithUniformsNoSet then
-                    StarShader.drawStarWithUniformsNoSet(screenX, screenY, adjustedSize, color, brightness, twinkleIntensity, starType)
-                elseif StarShader.drawStarBatched then
-                    StarShader.drawStarBatched(screenX, screenY, adjustedSize, color, brightness, twinkleIntensity, starType)
-                end
-            else
-                if StarShader.drawStarBatched then
-                    StarShader.drawStarBatched(screenX, screenY, adjustedSize, color, brightness, twinkleIntensity, starType)
-                end
-            end
-
-            if not inScreenSpace then
-                love.graphics.pop()
-            end
-
-            -- No hubo cambios de color; no es necesario restaurar
-            return
-        end
-    end
-
-    -- A partir de aquí, rutas sin shader: cambiar color implica guardar/restaurar
-    local r, g, b, a = love.graphics.getColor()
-
-    if not starConfig.enhancedEffects then
-        love.graphics.setColor(color[1], color[2], color[3], color[4])
-        love.graphics.circle("fill", screenX, screenY, star.size * (camera and camera.zoom or 1.0) * globalSizeScale, 6)
-        love.graphics.setColor(r, g, b, a)
-        return
-    end
-
-    -- Renderizado por tipo de estrella (fallback sin shader)
-    if starType == 1 then
-        if brightness > 0.7 then
-            love.graphics.setColor(color[1] * brightness * 0.3, color[2] * brightness * 0.3, color[3] * brightness * 0.3, 0.2)
-            love.graphics.circle("fill", screenX, screenY, size * 2, 8)
-        end
-        love.graphics.setColor(color[1] * brightness, color[2] * brightness, color[3] * brightness, color[4])
-        love.graphics.circle("fill", screenX, screenY, size, 6)
-
-    elseif starType == 4 then
-        local pulseIndex = math.floor((time * 6 + (star.pulsePhase or 0)) * 57.29) % 360
-        local pulse = 0.8 + 0.2 * MapRenderer.sinTable[pulseIndex]
-
-        love.graphics.setColor(color[1] * brightness * 0.7, color[2] * brightness * 0.7, color[3] * brightness * 0.7, 0.3)
-        love.graphics.circle("fill", screenX, screenY, size * 3 * pulse, 12)
-        love.graphics.circle("fill", screenX, screenY, size * 0.8, 12)
-
-        love.graphics.setColor(1, 1, 1, brightness * 0.9)
-        love.graphics.circle("fill", screenX, screenY, size * 0.3, 6)
-    else
-        -- Tipos básicos
-        love.graphics.setColor(color[1] * brightness * 0.3, color[2] * brightness * 0.3, color[3] * brightness * 0.3, 0.3)
-        love.graphics.circle("fill", screenX, screenY, size * 2, 12)
-
-        love.graphics.setColor(color[1] * brightness, color[2] * brightness, color[3] * brightness, color[4])
-        love.graphics.circle("fill", screenX, screenY, size, 8)
-    end
-
-    love.graphics.setColor(r, g, b, a)
+-- Entrada individual utilizada por el renderer de objetos.
+function MapRenderer.drawAdvancedStar(star, x, y, time, config, camera, inScreenSpace, sizeScaleExtra, uniformsPreset, nebulaDim)
+    config = config or MapConfig.stars
+    local radius = (star.size or 1) * (sizeScaleExtra or 1) * (camera and camera.zoom or 1) * (config.sizeScaleGlobal or 1)
+    local shader = StarShader.getShader()
+    love.graphics.push("all")
+    if not inScreenSpace then love.graphics.origin() end
+    love.graphics.setShader(shader or nil)
+    love.graphics.setBlendMode("add", "alphamultiply")
+    drawPoint(star, x, y, StarProfile.radius(radius), effectDetail(config), config.twinkleEnabled, nebulaDim or 1, shader)
+    if shader then StarShader.finishWorldStars() end
+    love.graphics.pop()
 end
 
 -- Dibujar nebulosas

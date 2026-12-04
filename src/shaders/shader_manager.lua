@@ -313,10 +313,14 @@ function ShaderManager.initializeShaderByType(shaderType, yieldWork)
         
     elseif shaderType == "star" then
         if StarShader and StarShader.init then
-            StarShader.init()
+            local _, err = StarShader.init()
             ShaderManager.state.shaders.star = StarShader.getShader()
-            ShaderManager.state.preloadStatus.star = true
-            print("✓ StarShader preloaded")
+            ShaderManager.state.preloadStatus.star = ShaderManager.state.shaders.star ~= nil
+            if ShaderManager.state.preloadStatus.star then
+                print("✓ StarShader preloaded")
+            elseif err then
+                print("StarShader: " .. tostring(err))
+            end
         end
         
     elseif shaderType == "star_instanced" then

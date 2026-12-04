@@ -2,6 +2,7 @@
 
 local Camera = {}
 local OptimizedRenderer = require 'src.maps.optimized_renderer'
+local StarParallax = require 'src.maps.star_parallax'
 
 function Camera:new()
     local camera = {}
@@ -180,6 +181,7 @@ end
 function Camera:setPosition(x, y)
     self.x = x
     self.y = y
+    self.travelSpeed, self.starTravelLevel = 0, 0
     self:updateFrustum()
 end
 
@@ -214,6 +216,8 @@ function Camera:follow(target, dt)
     -- Dynamic smoothness based on distance
     local smoothness = self.smoothness * (1 + distance * 0.001)
     local lerpFactor = 1 - math.exp(-smoothness * dt * 5)
+    self.travelSpeed = dt > 0 and distance * lerpFactor / dt or 0
+    StarParallax.updateTravel(self, dt)
     
     -- Apply smooth following
     self.x = self.x + dx * lerpFactor

@@ -159,6 +159,7 @@ function InputManager.keypressed(key)
             if currentMax <= 1500 then Map.starConfig.maxStarsPerFrame = 3000
             elseif currentMax <= 3000 then Map.starConfig.maxStarsPerFrame = 5000
             else Map.starConfig.maxStarsPerFrame = 1500 end
+            require('src.maps.config.map_config').rendering.maxStarsPerFrame = Map.starConfig.maxStarsPerFrame
             print("Star quality updated: " .. Map.starConfig.maxStarsPerFrame)
         end
     elseif key == "f9" then

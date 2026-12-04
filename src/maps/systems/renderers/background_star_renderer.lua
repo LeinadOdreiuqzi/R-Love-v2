@@ -4,305 +4,169 @@
 
 local BackgroundStarRenderer = {}
 local StarShader = require 'src.shaders.star_shader'
+local MapConfig = require 'src.maps.config.map_config'
+local TwinkleManager = require 'src.utils.twinkle_manager'
+local Parallax = require 'src.maps.star_parallax'
 
---[[
-    Dibujo de microestrellas (fondo procedural económico en espacio de pantalla con parallax)
---]]
-function BackgroundStarRenderer.drawMicroStars(mapRenderer, camera)
-    local ms = mapRenderer._microStars
-    if not ms or not ms.initialized then return 0 end
+local function fadeAtLimit(distance, width)
+    if distance <= 0 then return 0 end
+    if width <= 0 or distance >= width then return 1 end
+    local t = distance / width
+    return t * t * (3 - 2 * t)
+end
 
-    local zoom = (camera and camera.zoom or 1.0)
-    if zoom > (ms.config.showBelowZoom or 0.95) then
-        return 0
+-- Coordenadas en el plano de parallax. Una celda conserva su semilla al cambiar de ventana.
+local cellSize, cacheStep = 256, 32
+local uint32 = 4294967296
+
+function BackgroundStarRenderer.newLayer(config, image, seed, kind)
+    local capacity = math.max(1, config.maxCount)
+    return {
+        initialized = true, config = config, img = image, kind = kind,
+        seed = math.floor(seed) % uint32, rng = love.math.newRandomGenerator(1),
+        batch = love.graphics.newSpriteBatch(image, capacity, "dynamic"),
+        batchGlow = kind == 1 and love.graphics.newSpriteBatch(image, capacity, "dynamic") or nil
+    }
+end
+
+local function rebuild(layer, left, top, w, h, density, cap, animated)
+    local cfg = layer.config
+    local batch, glow, rng = layer.batch, layer.batchGlow, layer.rng
+    batch:clear()
+    batch:setColor(1, 1, 1, 1)
+    if glow then glow:clear() end
+    local pad = math.ceil(math.max(1, cfg.sizeMax) * 2)
+    local right, bottom = left + w + cacheStep, top + h + cacheStep
+    -- Repartir el tope entre celdas impide que el orden de recorrido favorezca una esquina.
+    local cols = math.ceil((w + cacheStep + 2 * pad) / cellSize) + 1
+    local rows = math.ceil((h + cacheStep + 2 * pad) / cellSize) + 1
+    local quota, extra = math.floor(cap / (cols * rows)), cap % (cols * rows)
+    local imageWidth = layer.img:getWidth()
+    local seedX = layer.seed * 65599
+    local seedY = layer.seed * 48271 + layer.kind * 2654435761
+    for cy = math.floor((top - pad) / cellSize), math.floor((bottom + pad) / cellSize) do
+        for cx = math.floor((left - pad) / cellSize), math.floor((right + pad) / cellSize) do
+            rng:setSeed((seedX + cx) % uint32, (seedY + cy) % uint32)
+            local slot = (cy % rows) * cols + (cx % cols)
+            local cellCap = quota + (slot < extra and 1 or 0)
+            local count = math.min(cellCap, math.floor(density * cellSize * cellSize + rng:random()))
+            for i = 1, count do
+                local x = cx * cellSize - left + rng:random(0, cellSize - 1)
+                local y = cy * cellSize - top + rng:random(0, cellSize - 1)
+                local size = cfg.sizeMin + rng:random() * (cfg.sizeMax - cfg.sizeMin)
+                local variation = not glow and rng:random(0, 65535)
+                if x >= -pad and x <= w + cacheStep + pad and y >= -pad and y <= h + cacheStep + pad then
+                    if glow then
+                        size = math.max(1, size)
+                        batch:add(x + 0.5, y + 0.5, 0, size, size, 1.5, 1.5)
+                        glow:add(x + 0.5, y + 0.5, 0, size * 1.2, size * 1.2, 1.5, 1.5)
+                    else
+                        local scale = size / imageWidth
+                        if animated then
+                            -- Dos bytes por estrella para la fase y la velocidad en el shader.
+                            batch:setColor((variation % 256) / 255, math.floor(variation / 256) / 255, 1, 1)
+                        end
+                        batch:add(x, y, 0, scale, scale)
+                    end
+                end
+            end
+        end
     end
+    layer.left, layer.top, layer.lastW, layer.lastH = left, top, w, h
+    layer.density, layer.cap = density, cap
+    layer.animated = animated
+    layer.sizeMin, layer.sizeMax = cfg.sizeMin, cfg.sizeMax
+    layer.lastCount = batch:getCount()
+end
 
-    local screenW, screenH = love.graphics.getWidth(), love.graphics.getHeight()
-    local pixels = screenW * screenH
-    local desired = math.min(ms.config.maxCount, math.floor(pixels * (ms.config.densityPerPixel or 0.00012) + 0.5))
-
-    local needsRebuild = ms.dirty or (not ms.batch) or (ms.batch and ms.batch:getCount() == 0)
-        or (ms.lastW ~= screenW) or (ms.lastH ~= screenH) or (ms.lastCount ~= desired)
-
-    if needsRebuild then
-        if not ms.batch then
-            ms.batch = love.graphics.newSpriteBatch(ms.img, ms.config.maxCount)
-        else
-            ms.batch:clear()
-        end
-        if not ms.batchGlow then
-            ms.batchGlow = love.graphics.newSpriteBatch(ms.img, ms.config.maxCount)
-        else
-            ms.batchGlow:clear()
-        end
-        
-        local m = 2147483647
-        local seedBase = ((screenW * 73856093) + (screenH * 19349663) + ((ms.generationSeed or 0) * 2654435761)) % m
-        if seedBase == 0 then seedBase = 12345 end
-        local seed = seedBase
-        local function lcg()
-            seed = (1103515245 * seed + 12345) % m
-            return seed / m
-        end
-
-        for i = 1, desired do
-            local x = math.floor(lcg() * screenW + 0.5)
-            local y = math.floor(lcg() * screenH + 0.5)
-            local rs = lcg()
-            local sizeMin = ms.config.sizeMin or 0.8
-            local sizeMax = ms.config.sizeMax or 1.8
-            local size = math.max(1.0, sizeMin + rs * (sizeMax - sizeMin))
-
-            local iw, ih = ms.img:getWidth(), ms.img:getHeight()
-            local s = size / math.max(1, iw)
-            ms.batch:add(x, y, 0, s, s, 0, 0)
-            
-            local glowMul = 2.4
-            local sg = s * glowMul
-            ms.batchGlow:add(x, y, 0, sg, sg, 0, 0)
-        end
-        ms.lastW, ms.lastH, ms.lastCount = screenW, screenH, desired
-        ms.dirty = nil
+local function drawPlane(layer, camera, alpha, divisor, scale, width, height)
+    local cfg = layer.config
+    local w, h = width / scale, height / scale
+    local x = (camera.x or 0) * (cfg.parallaxScale / divisor) - w / 2
+    local y = (camera.y or 0) * (cfg.parallaxScale / divisor) - h / 2
+    w, h = math.ceil(w / cacheStep) * cacheStep, math.ceil(h / cacheStep) * cacheStep
+    local left = math.floor(x / cacheStep) * cacheStep
+    local top = math.floor(y / cacheStep) * cacheStep
+    local density, cap = cfg.densityPerPixel, math.floor(cfg.maxCount)
+    local useShader = layer.kind > 1 and cfg.useShaders ~= false and StarShader.getShader()
+    local amplitude = cfg.twinkleAmplitude or 0
+    local animated = useShader and MapConfig.stars.twinkleEnabled ~= false and amplitude > 0
+    if layer.left ~= left or layer.top ~= top or layer.lastW ~= w or layer.lastH ~= h
+       or layer.density ~= density or layer.cap ~= cap or layer.sizeMin ~= cfg.sizeMin or layer.sizeMax ~= cfg.sizeMax
+       or layer.animated ~= animated then
+        rebuild(layer, left, top, w, h, density, cap, animated)
     end
+    if layer.lastCount == 0 then return 0 end
 
-    local aMin = ms.config.alphaMin or 0.35
-    local aMax = ms.config.alphaMax or 0.8
-    local z0 = 0.4
-    local z1 = ms.config.showBelowZoom or 0.95
-    local t = 0
-    if z1 > z0 then t = math.max(0, math.min(1, (zoom - z0) / (z1 - z0))) end
-    local alpha = aMax * (1 - t) + aMin * t
-
-    local px, py = 0, 0
-    local ps = ms.config.parallaxScale or 0.02
-    if camera then
-        px = - (camera.x or 0) * ps
-        py = - (camera.y or 0) * ps
-    end
-    local ox = ((px % screenW) + screenW) % screenW
-    local oy = ((py % screenH) + screenH) % screenH
-    ox = math.floor(ox + 0.5)
-    oy = math.floor(oy + 0.5)
-
-    local r, g, b, a = love.graphics.getColor()
-    love.graphics.push()
+    love.graphics.push("all")
     love.graphics.origin()
-    
-    local oldBlend, oldAlpha = love.graphics.getBlendMode()
-    if ms.batchGlow then
+    if useShader then
+        StarShader.begin()
+        StarShader.setType(layer.kind)
+        if animated then StarShader.setFieldAnimation(TwinkleManager.time, amplitude) end
+    else
+        love.graphics.setShader()
+    end
+    if layer.batchGlow then
+        local blend, alphaMode = love.graphics.getBlendMode()
         love.graphics.setBlendMode("add", "alphamultiply")
-        love.graphics.setColor(1, 1, 1, alpha * 0.35)
-        love.graphics.draw(ms.batchGlow, ox, oy)
-        love.graphics.draw(ms.batchGlow, ox - screenW, oy)
-        love.graphics.draw(ms.batchGlow, ox, oy - screenH)
-        love.graphics.draw(ms.batchGlow, ox - screenW, oy - screenH)
-        love.graphics.setBlendMode(oldBlend or "alpha", oldAlpha)
+        love.graphics.setColor(1, 1, 1, alpha * 0.19)
+        love.graphics.draw(layer.batchGlow, (left - x) * scale, (top - y) * scale, 0, scale, scale)
+        love.graphics.setBlendMode(blend, alphaMode)
     end
-    
     love.graphics.setColor(1, 1, 1, alpha)
-    love.graphics.draw(ms.batch, ox, oy)
-    love.graphics.draw(ms.batch, ox - screenW, oy)
-    love.graphics.draw(ms.batch, ox, oy - screenH)
-    love.graphics.draw(ms.batch, ox - screenW, oy - screenH)
+    love.graphics.draw(layer.batch, (left - x) * scale, (top - y) * scale, 0, scale, scale)
+    if animated then StarShader.setFieldAnimation(0, 0) end
     love.graphics.pop()
-    love.graphics.setColor(r, g, b, a)
-
-    return ms.lastCount or 0
+    return layer.lastCount
 end
 
---[[
-    Renderiza una capa individual de estrellas intermedias
---]]
-function BackgroundStarRenderer.drawSmallStarsLayer(mapRenderer, ss, camera)
-    local zoom = camera and camera.zoom or 1.0
-    
-    local showBelow = ss.config.showBelowZoom or 0.9
-    local showAbove = ss.config.showAboveZoom or 0.0
-    
-    if zoom > showBelow or zoom < showAbove then
-        return 0
+local stationary = {x = 0, y = 0, zoom = 1}
+local function drawField(layer, camera, alpha)
+    camera = camera or stationary
+    local w, h = love.graphics.getDimensions()
+    local cfg = layer.config
+    local scale = Parallax.zoom(camera.zoom or 1, cfg.zoomResponse or 0)
+    local divisor, blend = Parallax.travel(camera, w)
+    local count = drawPlane(layer, camera, alpha * (1 - blend), divisor, scale, w, h)
+    if blend > 0 then
+        layer.travelLayer = layer.travelLayer or BackgroundStarRenderer.newLayer(cfg, layer.img, layer.seed, layer.kind)
+        count = count + drawPlane(layer.travelLayer, camera, alpha * blend, divisor * Parallax.distanceStep, scale, w, h)
     end
-    
-    local screenW, screenH = love.graphics.getWidth(), love.graphics.getHeight()
-    local pixels = screenW * screenH
-    local desired = math.min(ss.config.maxCount, math.floor(pixels * (ss.config.densityPerPixel or 0.00010) + 0.5))
-
-    local needsRebuild = ss.dirty or (not ss.batch) or (ss.batch and ss.batch:getCount() == 0)
-        or (ss.lastW ~= screenW) or (ss.lastH ~= screenH) or (ss.lastCount ~= desired)
-
-    if needsRebuild then
-        if not ss.batch then
-            ss.batch = love.graphics.newSpriteBatch(ss.img, ss.config.maxCount)
-        else
-            ss.batch:clear()
-        end
-        
-        local m = 2147483647
-        local offset = (ss == mapRenderer._smallStars1) and 1000 or 2000
-        local seedBase = ((screenW * 73856093) + (screenH * 19349663) + ((ss.generationSeed or 0) * 2654435761) + offset) % m
-        if seedBase == 0 then seedBase = 12345 end
-        local seed = seedBase
-        local function lcg()
-            seed = (1103515245 * seed + 12345) % m
-            return seed / m
-        end
-
-        for i = 1, desired do
-            local x = math.floor(lcg() * screenW + 0.5)
-            local y = math.floor(lcg() * screenH + 0.5)
-            local rs = lcg()
-            
-            local sizeMin = ss.config.sizeMin or 1.0
-            local sizeMax = ss.config.sizeMax or 1.8
-            local size = sizeMin + rs * (sizeMax - sizeMin)
-
-            local iw, ih = ss.img:getWidth(), ss.img:getHeight()
-            local s = size / math.max(1, iw)
-            ss.batch:add(x, y, 0, s, s, 0, 0)
-        end
-        ss.lastW, ss.lastH, ss.lastCount = screenW, screenH, desired
-        ss.dirty = nil
-    end
-
-    local aMin = ss.config.alphaMin or 0.3
-    local aMax = ss.config.alphaMax or 0.6
-    
-    local fadeStart = showAbove + (showBelow - showAbove) * 0.1
-    local fadeEnd = showBelow - (showBelow - showAbove) * 0.1
-    
-    local alpha = aMax
-    if zoom < fadeStart then
-        local t = math.max(0, math.min(1, (zoom - showAbove) / (fadeStart - showAbove)))
-        alpha = aMin + (aMax - aMin) * t
-    elseif zoom > fadeEnd then
-        local t = math.max(0, math.min(1, (showBelow - zoom) / (showBelow - fadeEnd)))
-        alpha = aMin + (aMax - aMin) * t
-    end
-
-    local px, py = 0, 0
-    local ps = ss.config.parallaxScale or 0.012
-    if camera then
-        px = - (camera.x or 0) * ps
-        py = - (camera.y or 0) * ps
-    end
-    local ox = ((px % screenW) + screenW) % screenW
-    local oy = ((py % screenH) + screenH) % screenH
-    ox = math.floor(ox + 0.5)
-    oy = math.floor(oy + 0.5)
-
-    local r, g, b, a = love.graphics.getColor()
-    love.graphics.push()
-    love.graphics.origin()
-    
-    love.graphics.setColor(1, 1, 1, alpha)
-    love.graphics.draw(ss.batch, ox, oy)
-    love.graphics.draw(ss.batch, ox - screenW, oy)
-    love.graphics.draw(ss.batch, ox, oy - screenH)
-    love.graphics.draw(ss.batch, ox - screenW, oy - screenH)
-    
-    love.graphics.pop()
-    love.graphics.setColor(r, g, b, a)
-
-    return ss.lastCount or 0
+    return count
 end
 
---[[
-    Dibujo de capa 1 de estrellas intermedias (tipo 2)
---]]
+function BackgroundStarRenderer.drawMicroStars(renderer, camera)
+    local layer = renderer._microStars
+    if not layer then return 0 end
+    local cfg, zoom = layer.config, camera and camera.zoom or 1
+    if zoom >= cfg.showBelowZoom then return 0 end
+    local t = math.max(0, math.min(1, (zoom - 0.4) / math.max(0.001, cfg.showBelowZoom - 0.4)))
+    local alpha = cfg.alphaMax + (cfg.alphaMin - cfg.alphaMax) * t
+    return drawField(layer, camera, alpha * fadeAtLimit(cfg.showBelowZoom - zoom, cfg.fadeRange or 0.3))
+end
+
+function BackgroundStarRenderer.drawSmallStarsLayer(renderer, layer, camera)
+    if not layer then return 0 end
+    local cfg, zoom = layer.config, camera and camera.zoom or 1
+    local distance = math.min(zoom - cfg.showAboveZoom, cfg.showBelowZoom - zoom)
+    if distance <= 0 then return 0 end
+    local width = cfg.fadeRange or (cfg.showBelowZoom - cfg.showAboveZoom) * 0.1
+    local fade = fadeAtLimit(distance, width)
+    return drawField(layer, camera, fade * (cfg.alphaMin + (cfg.alphaMax - cfg.alphaMin) * fade))
+end
+
 function BackgroundStarRenderer.drawSmallStars1(mapRenderer, camera)
-    local ss = mapRenderer._smallStars1
-    if not ss or not ss.initialized then return 0 end
-
-    local zoom = (camera and camera.zoom or 1.0)
-    if zoom > (ss.config.showBelowZoom or 2.0) then
-        return 0
-    end
-
-    if ss.config.useShaders and StarShader and StarShader.begin then
-        StarShader.begin()
-        StarShader.setType(2)
-    end
-    
-    local count = BackgroundStarRenderer.drawSmallStarsLayer(mapRenderer, ss, camera)
-    
-    if ss.config.useShaders and StarShader and StarShader.finish then
-        StarShader.finish()
-    end
-    
-    return count
+    return BackgroundStarRenderer.drawSmallStarsLayer(mapRenderer, mapRenderer._smallStars1, camera)
 end
 
---[[
-    Dibujo de capa 2 de estrellas intermedias (tipo 3)
---]]
 function BackgroundStarRenderer.drawSmallStars2(mapRenderer, camera)
-    local ss = mapRenderer._smallStars2
-    if not ss or not ss.initialized then return 0 end
-
-    local zoom = (camera and camera.zoom or 1.0)
-    if zoom > (ss.config.showBelowZoom or 1.8) then
-        return 0
-    end
-
-    if ss.config.useShaders and StarShader and StarShader.begin then
-        StarShader.begin()
-        StarShader.setType(3)
-    end
-    
-    local count = BackgroundStarRenderer.drawSmallStarsLayer(mapRenderer, ss, camera)
-    
-    if ss.config.useShaders and StarShader and StarShader.finish then
-        StarShader.finish()
-    end
-    
-    return count
+    return BackgroundStarRenderer.drawSmallStarsLayer(mapRenderer, mapRenderer._smallStars2, camera)
 end
 
---[[
-    Función combinada optimizada para dibujar ambas capas intermedias
---]]
 function BackgroundStarRenderer.drawSmallStars(mapRenderer, camera)
-    local ss1 = mapRenderer._smallStars1
-    local ss2 = mapRenderer._smallStars2
-    
-    if not ss1 or not ss1.initialized or not ss2 or not ss2.initialized then
-        return 0
-    end
-    
-    local zoom = camera and camera.zoom or 1.0
-    
-    local layer1Visible = zoom <= (ss1.config.showBelowZoom or 2.0) and zoom >= (ss1.config.showAboveZoom or 0.2)
-    local layer2Visible = zoom <= (ss2.config.showBelowZoom or 1.8) and zoom >= (ss2.config.showAboveZoom or 0.3)
-    
-    if not layer1Visible and not layer2Visible then
-        return 0
-    end
-    
-    if (layer1Visible or layer2Visible) and ss1.config.useShaders and StarShader and StarShader.begin then
-        StarShader.begin()
-    end
-    
-    local count1, count2 = 0, 0
-    
-    if layer1Visible then
-        if StarShader and StarShader.setType then
-            StarShader.setType(2)
-        end
-        count1 = BackgroundStarRenderer.drawSmallStarsLayer(mapRenderer, ss1, camera)
-    end
-    
-    if layer2Visible then
-        if StarShader and StarShader.setType then
-            StarShader.setType(3)
-        end
-        count2 = BackgroundStarRenderer.drawSmallStarsLayer(mapRenderer, ss2, camera)
-    end
-    
-    if (layer1Visible or layer2Visible) and ss1.config.useShaders and StarShader and StarShader.finish then
-        StarShader.finish()
-    end
-    
-    return count1 + count2
+    return BackgroundStarRenderer.drawSmallStars1(mapRenderer, camera)
+        + BackgroundStarRenderer.drawSmallStars2(mapRenderer, camera)
 end
 
 return BackgroundStarRenderer

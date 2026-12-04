@@ -14,8 +14,10 @@ local SeedConverter = require 'src.maps.systems.seed_converter'
 local MapGenerator = require 'src.maps.systems.map_generator'
 local GameState = require 'src.core.game_state'
 local MapRenderer = require 'src.maps.systems.map_renderer'
+local TwinkleManager = require 'src.utils.twinkle_manager'
 local MapStats = require 'src.maps.systems.map_stats'
 local MapConfig = require 'src.maps.config.map_config'
+local StarProfile = require 'src.shaders.star_profile'
 local VisibilityUtils = require 'src.maps.visibility_utils'
 
 -- Getter perezoso del World (evita require circular durante la carga inicial)
@@ -43,6 +45,8 @@ Map.stride = (MapConfig.chunk.size * MapConfig.chunk.tileSize) + MapConfig.chunk
 
 -- Configuración de estrellas exportada
 Map.starConfig = MapConfig.stars
+local visibleStarChunks = {}
+local starStreamTime = 0
 
 -- Chunks tradicionales (compatibilidad)
 Map.chunks = {}
@@ -53,6 +57,8 @@ Map.renderStats = MapStats.renderStats
 
 -- Inicialización principal del mapa
 function Map.init(seed)
+    visibleStarChunks = {}
+    starStreamTime = 0
     -- Procesar semilla de entrada
     Map.seed = seed or "A1B2C3D4E5"
     Map.numericSeed = SeedConverter.toNumeric(Map.seed)
@@ -135,6 +141,11 @@ function Map.update(dt, playerX, playerY, playerVelX, playerVelY)
     
     local frameStart = love.timer.getTime()
     
+    local world = getWorld()
+    local camera = world and world.get('camera')
+    starStreamTime = starStreamTime + math.max(0, dt)
+    TwinkleManager.advance(dt, camera and camera.zoom or 1)
+
     -- Actualizar sistema de coordenadas
     pcall(function()
         if CoordinateSystem and CoordinateSystem.update then
@@ -216,13 +227,14 @@ function Map.draw(camera)
     MapStats.setBiomesActive(biomesActive)
     
     -- NUEVO: microestrellas de fondo (spritebatch con culling por zoom)
+    local starsStart = love.timer.getTime()
     MapRenderer.drawMicroStars(camera)
     
     -- NUEVO: estrellas pequeñas (capa intermedia)
     MapRenderer.drawSmallStars(camera)
     
     -- Renderizar usando el sistema modular (incluye anomalías y overlays de lentes)
-    Map.drawTraditionalImproved(camera, chunkInfo)
+    Map.drawTraditionalImproved(camera, chunkInfo, starsStart)
     
     -- Grid de debug si está habilitado
     if GameState.state.showGrid then
@@ -236,15 +248,29 @@ function Map.draw(camera)
     MapStats.updateFrameStats(frameStart)
 end
 
--- Renderizado principal mejorado (versión optimizada)
-function Map.drawTraditionalImproved(camera, chunkInfo)
-    local MapRenderer = require 'src.maps.systems.map_renderer'
-    
-    -- 0. Renderizar estrellas (Fondo) primero para que queden DETRÁS de todo
-    -- 1. Estrellas mejoradas (main stars) - Pasado a capa de fondo
-    local starsRendered, starsTotal = MapRenderer.drawEnhancedStars(
-        chunkInfo, camera, Map.getChunkNonBlocking, Map.starConfig
-    )
+-- Sólo los grupos y sus nubes necesitan el chunk físico. El resto del cielo se
+-- consulta en las coordenadas de cada plano, también en el pase de las lentes.
+function Map.drawWorldStars(camera)
+    local halfSize = math.max(camera.screenWidth or love.graphics.getWidth(), camera.screenHeight or love.graphics.getHeight()) / 2
+    local margin = (halfSize + StarProfile.maxExtent) / MapConfig.nebulae.minParallax - halfSize
+    local bounds = VisibilityUtils.getVisibleChunkBounds(camera, margin, 0)
+    for y, row in pairs(visibleStarChunks) do
+        if y < bounds.startY - 1 or y > bounds.endY + 1 then
+            visibleStarChunks[y] = nil
+        else
+            for x in pairs(row) do
+                if x < bounds.startX - 1 or x > bounds.endX + 1 then row[x] = nil end
+            end
+        end
+    end
+    return MapRenderer.drawEnhancedStars(bounds, camera, Map.getChunkForStars, Map.starConfig, true)
+end
+
+function Map.drawTraditionalImproved(camera, chunkInfo, starsStart)
+    local starsRendered, starsTotal = Map.drawWorldStars(camera)
+    if starsStart then
+        MapRenderer.adjustStarBudget((love.timer.getTime() - starsStart) * 1000, love.timer.getDelta())
+    end
     MapStats.addObjects(starsTotal, starsRendered, starsTotal - starsRendered)
     
     -- 2. Dibujar nebulosas (ahora tapan las estrellas)
@@ -467,6 +493,34 @@ function Map.getChunkNonBlocking(chunkX, chunkY)
     end
     return nil
 end
+-- Guarda sólo el catálogo estelar de los chunks en pantalla mientras el gestor los recarga.
+function Map.getChunkForStars(x, y)
+    local chunk = Map.getChunkNonBlocking(x, y)
+    local row = visibleStarChunks[y]
+    if not row then row = {}; visibleStarChunks[y] = row end
+    local cached = row[x]
+    if chunk and (not chunk.status or chunk.status == "complete") then
+        local stars = (chunk.objects and chunk.objects.stars) or chunk.stars
+        if not stars then row[x] = nil; return chunk end
+        if not cached or cached.objects.stars ~= stars then
+            local arrival = cached == false and starStreamTime or (cached and cached.arrival)
+            cached = {objects = {stars = stars}, arrival = arrival}
+            row[x] = cached
+        end
+    elseif cached then
+        chunk = cached
+    else
+        row[x] = false -- Solicitado en pantalla, pendiente del primer catálogo completo.
+        return nil
+    end
+    if cached.arrival then
+        local t = math.min(1, (starStreamTime - cached.arrival) / 0.35)
+        if t < 1 then return chunk, t * t * (3 - 2 * t) end
+        cached.arrival = nil
+    end
+    return chunk, 1
+end
+
 function Map.toggleAsyncLoading()
     print("Async loading is handled by ChunkManager")
     if ChunkManager and ChunkManager.getStats then

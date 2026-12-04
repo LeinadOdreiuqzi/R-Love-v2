@@ -1,96 +1,73 @@
-local MapConfig = require 'src.maps.config.map_config'
+local config = require 'src.maps.config.map_config'
+local settings = config.stars.twinkle
+local tau = 2 * math.pi
+local TwinkleManager = {time = 0}
+local lastTime = 0
 
-local TwinkleManager = {}
+TwinkleManager.stats = {updates = 0, phaseBins = settings.phaseBins, pulseBins = settings.pulseBins}
 
--- Configuración
-local cfgTw = (MapConfig.stars and MapConfig.stars.twinkle) or {}
-local PHASE_BINS = cfgTw.phaseBins or 32
-local PULSE_BINS = cfgTw.pulseBins or 32
-local BAND_INTERVAL = (MapConfig.stars and MapConfig.stars.twinkleCacheInterval) or 0.05
-
--- Estado de caché
-local currentBand = -1
-local twinkleTable = {}   -- [type][phaseBin] = intensidad
-local pulseTable = {}     -- [type][phaseBin] = intensidad
-TwinkleManager.stats = { updates = 0, lastUpdateMs = 0, avgUpdateMs = 0, phaseBins = PHASE_BINS, pulseBins = PULSE_BINS }
-
--- Tabla de senos (fallback si no existe la global)
-local sinTable = nil
-local function ensureSinTable()
-    if not sinTable then
-        sinTable = {}
-        for i = 0, 359 do
-            sinTable[i] = math.sin(math.rad(i))
-        end
-    end
+function TwinkleManager.reset()
+    TwinkleManager.time = 0
+    lastTime = 0
+    TwinkleManager.stats.updates = 0
 end
 
--- Velocidades típicas por tipo (compartidas)
-local typeTwinkleSpeed = cfgTw.typeTwinkleSpeed or { [1] = 0.8, [2] = 1.0, [3] = 1.2, [4] = 1.5, [5] = 1.1 }
-local typePulseSpeed   = cfgTw.typePulseSpeed   or { [1] = 5.0, [2] = 5.2, [3] = 5.5, [4] = 6.0, [5] = 6.5 }
-local TYPE_COUNT = math.max(#typeTwinkleSpeed, #typePulseSpeed)
-
--- Cuantizar fase a bin
-function TwinkleManager.phaseBin(offset)
-    local deg = ((offset or 0) * 57.29) % 360
-    local binSize = 360 / PHASE_BINS
-    local bin = math.floor(deg / binSize)
-    if bin < 0 then bin = 0 end
-    if bin >= PHASE_BINS then bin = PHASE_BINS - 1 end
-    return bin
-end
-
--- Actualizar tablas por banda de tiempo + slowdown por zoom
-function TwinkleManager.update(time, zoom)
-    ensureSinTable()
-    local band = math.floor(time / BAND_INTERVAL)
-    local slowdown = (zoom and zoom > 1.2) and math.max(0.2, 1.0 / math.sqrt(zoom)) or 1.0
-
-    if band == currentBand and TwinkleManager._lastSlowdown == slowdown then
-        return
-    end
-
-    currentBand = band
-    TwinkleManager._lastSlowdown = slowdown
-    local baseTime = band * BAND_INTERVAL * slowdown
-    local t0 = love.timer.getTime()
-
-    for t = 1, TYPE_COUNT do
-        twinkleTable[t] = twinkleTable[t] or {}
-        pulseTable[t] = pulseTable[t] or {}
-        local twSpeed = typeTwinkleSpeed[t] or 1.0
-        local pSpeed = typePulseSpeed[t] or 5.0
-
-        for b = 0, PHASE_BINS - 1 do
-            local phaseDeg = (baseTime * twSpeed) * 57.29 + (b * (360 / PHASE_BINS))
-            local idx = math.floor(phaseDeg) % 360
-            local tw = 0.6 + 0.4 * (sinTable[idx] or math.sin(math.rad(idx)))
-            twinkleTable[t][b] = tw
-
-            local pDeg = (baseTime * pSpeed) * 57.29 + (b * (360 / PULSE_BINS))
-            local pIdx = math.floor(pDeg) % 360
-            local pVal = 0.8 + 0.2 * (sinTable[pIdx] or math.sin(math.rad(pIdx)))
-            pulseTable[t][b] = pVal
-        end
-    end
-    local t1 = love.timer.getTime()
-    local elapsedMs = (t1 - t0) * 1000.0
-    TwinkleManager.stats.lastUpdateMs = elapsedMs
+-- Sólo la actualización de la simulación avanza la fase. Todas las pasadas de dibujo la leen.
+function TwinkleManager.advance(dt, zoom)
+    if dt <= 0 then return end
+    lastTime = lastTime + dt
+    if config.stars.twinkleEnabled == false then return end
+    local rate = math.sqrt(1.2 / math.max(zoom or 1, 1.2))
+    TwinkleManager.time = TwinkleManager.time + dt * math.max(0.2, rate)
     TwinkleManager.stats.updates = TwinkleManager.stats.updates + 1
-    local n = TwinkleManager.stats.updates
-    TwinkleManager.stats.avgUpdateMs = ((TwinkleManager.stats.avgUpdateMs * (n - 1)) + elapsedMs) / n
 end
 
-function TwinkleManager.getTwinkle(typeId, phaseBin)
-    local t = math.max(1, math.min(typeId or 1, TYPE_COUNT))
-    local b = math.max(0, math.min(phaseBin or 0, PHASE_BINS - 1))
-    return (twinkleTable[t] and twinkleTable[t][b]) or 0.8
+-- Entrada compatible para quien proporciona un reloj absoluto.
+function TwinkleManager.update(time, zoom)
+    if time < lastTime then TwinkleManager.reset() end
+    TwinkleManager.advance(time - lastTime, zoom)
 end
 
-function TwinkleManager.getPulse(typeId, phaseBin)
-    local t = math.max(1, math.min(typeId or 1, TYPE_COUNT))
-    local b = math.max(0, math.min(phaseBin or 0, PULSE_BINS - 1))
-    return (pulseTable[t] and pulseTable[t][b]) or 1.0
+local function variablePulse(t)
+    t = t % 1
+    t = t < 0.23 and t / 0.23 or (1 - t) / 0.77
+    return t * t * (3 - 2 * t)
+end
+
+function TwinkleManager.sample(star, enabled)
+    if enabled == false or (enabled == nil and config.stars.twinkleEnabled == false) then
+        return 1, 1
+    end
+    local kind = star.type or 1
+    local speed = star.twinkleSpeed or settings.typeTwinkleSpeed[kind] or 1
+    local time = TwinkleManager.time
+    local phase = time * speed + (star.twinkle or 0)
+    local brightness = star.brightness or 1
+    if kind == 4 and brightness >= 1.30 then
+        -- Ascenso rápido y caída larga. El halo responde después que el núcleo.
+        local cycle = (phase * 0.64 + (star.pulsePhase or 0)) / tau
+        return 0.79 + 0.31 * variablePulse(cycle), 0.77 + 0.53 * variablePulse(cycle - 0.11)
+    end
+    local core = 0.98 + 0.02 * math.sin(phase)
+    if kind < 3 then return core, 1 end
+    local strength = math.min(1, math.max(0, (brightness - 0.8) / 0.75))
+    return core, 1 + (0.055 + 0.20 * strength) * math.sin(phase * 0.74 + (star.pulsePhase or 0))
+end
+
+function TwinkleManager.phaseBin(offset)
+    return math.floor(((offset or 0) % tau) * settings.phaseBins / tau)
+end
+
+function TwinkleManager.getTwinkle(kind, bin)
+    if config.stars.twinkleEnabled == false then return 1 end
+    local phase = (bin or 0) * tau / settings.phaseBins
+    return 0.95 + 0.05 * math.sin(TwinkleManager.time * (settings.typeTwinkleSpeed[kind] or 1) + phase)
+end
+
+function TwinkleManager.getPulse(kind, bin)
+    if config.stars.twinkleEnabled == false or kind ~= 4 then return 1 end
+    local phase = (bin or 0) * tau / settings.pulseBins
+    return 0.97 + 0.03 * math.sin(TwinkleManager.time * (settings.typePulseSpeed[kind] or 5) + phase)
 end
 
 return TwinkleManager
