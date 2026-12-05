@@ -220,7 +220,7 @@ function Map.draw(camera)
 
     -- Renderizar fondo galáctico procedural (capa más profunda)
     local BackgroundManager = require 'src.shaders.background_manager'
-    BackgroundManager.render(camera)
+    BackgroundManager.renderWorld(camera)
     
     -- Dibujar fondo según bioma dominante
     local biomesActive = MapRenderer.drawBiomeBackground(VisibilityUtils.getVisibleChunkBounds(camera, 0), Map.getChunkNonBlocking)

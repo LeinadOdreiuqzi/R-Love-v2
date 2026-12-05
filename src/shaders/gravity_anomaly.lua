@@ -521,7 +521,7 @@ function GravityAnomaly.drawContinuousAnomalies(camera)
         local Map = require 'src.maps.map'
         local MapRenderer = require 'src.maps.systems.map_renderer'
         local BackgroundManager = require 'src.shaders.background_manager'
-        BackgroundManager.render(camera)
+        BackgroundManager.renderWorld(camera)
         local VisibilityUtils = require "src.maps.visibility_utils"
         local chunkInfo = Map.calculateVisibleChunksTraditional(camera)
         MapRenderer.drawBiomeBackground(VisibilityUtils.getVisibleChunkBounds(camera, 0), Map.getChunkNonBlocking)

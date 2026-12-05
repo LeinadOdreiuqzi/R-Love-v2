@@ -20,6 +20,18 @@ MapConfig.biomeFootprint = {
     nebulaHaloRadius = 0.65
 }
 
+MapConfig.deepSpace = {
+    -- Un paso mide √5 chunks. La Explorer de serie recorre unas 188 unidades/s.
+    cruise = {span=1.25, fullRadius=0.16, fadeRadius=0.46, jitter=0.035, parallax=0.006},
+    fast = {span=16, fullRadius=0.24, fadeRadius=0.40, jitter=0.04, parallax=0.0018},
+    fastFadeStart = 1200, fastFadeEnd = 3600, -- Velocidad de cámara en unidades/s.
+    warpFadeStart = 29000, warpFadeEnd = 88000,
+    companionChance = 0.16,
+    interactingPairFraction = 0.45, -- Fracción de las parejas con un encuentro de marea visible.
+    interactingBandFraction = 0.10, -- Una variante de la franja del lugar, en ambos planos de viaje.
+    isolated = {globular=0.12, jet=0.05, lens=0.022, shellsAmongEllipticals=0.50}
+}
+
 -- Configuración de estrellas
 MapConfig.stars = {
     maxStarsPerFrame = 6000,

@@ -3,6 +3,7 @@
 
 local BackgroundManager = {}
 local GalacticBackground = require 'src.shaders.galactic_background'
+local DeepSpace = require 'src.maps.systems.renderers.deep_space_renderer'
 
 -- Estado del sistema
 BackgroundManager.state = {
@@ -173,7 +174,7 @@ function BackgroundManager.update(dt, camera, gameState)
     BackgroundManager.stats.renderTime = love.timer.getTime() - startTime
 end
 
-function BackgroundManager.render(camera, gameState)
+local function render(camera, worldMap)
     if not BackgroundManager.state.initialized or not BackgroundManager.state.enabled then
         return
     end
@@ -213,11 +214,23 @@ function BackgroundManager.render(camera, gameState)
     
     local seed = BackgroundManager.state.currentSeed
     GalacticBackground.render(camera, seed)
+    if worldMap then
+        DeepSpace.init()
+        DeepSpace.draw(camera, 1)
+    end
     
     love.graphics.setColor(1, 1, 1, 1) -- Restaurar color
     love.graphics.pop()
     
     BackgroundManager.stats.frameTime = love.timer.getTime() - startTime
+end
+
+function BackgroundManager.render(camera)
+    render(camera, false)
+end
+
+function BackgroundManager.renderWorld(camera)
+    render(camera, true)
 end
 
 function BackgroundManager.setSeed(seed)

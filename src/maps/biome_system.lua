@@ -987,23 +987,47 @@ local function classifyNode(chunkX, chunkY)
     return BiomeSystem.applyCoherence3D(chunkX, chunkY, selectedType, params)
 end
 
+-- Coordenadas del centro de la retícula regional, en unidades de chunk.
+function BiomeSystem.regionPosition(u,v)
+    return 2*u-v+1.5, u+2*v-0.5
+end
+
 local function regionNode(i, j)
     local slot = (i * 131 + j * 47) % 1021
     local node = BiomeSystem.regionNodes[slot]
     if node and node.i == i and node.j == j then return node end
-    local x, y = 2 * i - j + 1, i + 2 * j - 1
-    local t = classifyNode(x, y)
-    local angle = (BiomeSystem.hashChunk(x, y) % 360) * math.pi / 180
-    node = {i = i, j = j, x = x + 0.5, y = y + 0.5, type = t,
+    local x, y = BiomeSystem.regionPosition(i,j)
+    local cx, cy = math.floor(x), math.floor(y)
+    local t = classifyNode(cx, cy)
+    local angle = (BiomeSystem.hashChunk(cx, cy) % 360) * math.pi / 180
+    node = {i = i, j = j, x = x, y = y, type = t,
             cos = math.cos(angle), sin = math.sin(angle)}
     BiomeSystem.regionNodes[slot] = node
     return node
 end
 
+-- La retícula regional también ubica los paisajes lejanos del mapa.
+function BiomeSystem.regionCoordinates(cx, cy)
+    local x, y = cx - 1.5, cy + 0.5
+    return (2*x + y) / 5, (2*y - x) / 5
+end
+
+function BiomeSystem.getRegionCell(i, j, nodes)
+    BiomeSystem._maybeInvalidateOnOCChange()
+    nodes[1], nodes[2] = regionNode(i,j), regionNode(i+1,j)
+    nodes[3], nodes[4] = regionNode(i,j+1), regionNode(i+1,j+1)
+    return nodes
+end
+
+function BiomeSystem.regionFootprint(t)
+    local cfg, types = MapConfig.biomeFootprint, BiomeSystem.BiomeType
+    return t == types.NEBULA_FIELD and cfg.nebulaRadius or cfg.radius,
+           t == types.ASTEROID_BELT and cfg.beltWidthRatio or 1
+end
+
 function BiomeSystem.sampleBiomeBlend(cx, cy, resolveNebulaRegion)
     BiomeSystem._maybeInvalidateOnOCChange()
-    local x, y = cx - 1.5, cy + 0.5
-    local uCoord, vCoord = (2*x + y) / 5, (2*y - x) / 5
+    local uCoord, vCoord = BiomeSystem.regionCoordinates(cx, cy)
     local i, j = math.floor(uCoord), math.floor(vCoord)
     local weights = {0, 0, 0, 0, 0, 0}
     local BT = BiomeSystem.BiomeType
@@ -1020,9 +1044,9 @@ function BiomeSystem.sampleBiomeBlend(cx, cy, resolveNebulaRegion)
                 local dx, dy = cx - node.x, cy - node.y
                 local major = dx * node.cos + dy * node.sin
                 local minor = dy * node.cos - dx * node.sin
-                if t == BT.ASTEROID_BELT then minor = minor / cfg.beltWidthRatio end
+                local radius, width = BiomeSystem.regionFootprint(t)
+                minor = minor / width
                 local distance = math.sqrt(major*major + minor*minor)
-                local radius = t == BT.NEBULA_FIELD and cfg.nebulaRadius or cfg.radius
                 if t == BT.NEBULA_FIELD and distance < nebulaDistance then
                     nebulaDistance, fieldNode = distance, node
                 end
