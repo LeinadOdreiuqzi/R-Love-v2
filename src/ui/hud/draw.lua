@@ -19,7 +19,7 @@ function HUD.drawDefeat(cause)
     g.setColor(Theme.colors.text)
     g.printf(cause, x + 12, y + 39, panelW - 24, 'center')
     g.setColor(Theme.colors.active)
-    g.printf('[Enter] Nueva salida con la misma semilla', x + 12, y + 76, panelW - 24, 'center')
+    g.printf('[Enter] Reintentar     [Esc] Selector de modos', x + 12, y + 76, panelW - 24, 'center')
     g.pop()
 end
 

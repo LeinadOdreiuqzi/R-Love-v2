@@ -6,7 +6,7 @@ local PlayerStats = require 'src.entities.player_stats'
 local EVAInventorySystem = require 'src.maps.systems.eva_inventory_system'
 local World = require 'src.core.world'
 
-function EVAPlayer:new(x, y, shipRef)
+function EVAPlayer:new(x, y, shipRef, starterCargo)
     local evaPlayer = {}
     setmetatable(evaPlayer, self)
     self.__index = self
@@ -64,7 +64,7 @@ function EVAPlayer:new(x, y, shipRef)
     -- Sistema de inventario específico para EVA (3 slots)
     -- Conectar al compartimento 'eva' del InventorySystem de la nave si está disponible
     local shipInventorySystem = shipRef and shipRef.inventory or nil
-    evaPlayer.inventory = EVAInventorySystem:new(shipInventorySystem)
+    evaPlayer.inventory = EVAInventorySystem:new(shipInventorySystem, starterCargo)
     
     return evaPlayer
 end
@@ -468,6 +468,7 @@ end
 
 -- Obtener item cercano para recolección manual
 function EVAPlayer:getNearbyItem()
+    if self.ship and self.ship.hordePilot then return end
     local WorldItems = require 'src.item_systems.world_items'
     local pickupRange = 60 -- Rango de recolección manual
     local items = WorldItems.getNearbyItems(self.x, self.y, pickupRange)

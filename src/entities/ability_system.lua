@@ -40,6 +40,7 @@ function Ability:triggerTactical()
     self.dashFlash = .35
     local p, mods = self.owner, self.owner.abilities or {}
     self.q = 6 * (1 - math.min(90, math.max(0, percent(p, 'cooldown_reduction_q'))) / 100)
+    self.q = self.q * (p.survivorStats and p.survivorStats.cooldown or 1)
     self.qDuration = self.q
     if mods.q_spawns_decoy then
         self.decoy = {x = p.x, y = p.y, dx = 0, dy = 0, life = mods.q_spawns_decoy}
@@ -51,10 +52,11 @@ function Ability:triggerTactical()
     local vx, vy = math.sin(angle) * 6, -math.cos(angle) * 6
     -- Keep the existing movement solver responsible for asteroid contacts.
     local phase = package.loaded['src.gameplay.phase_system']
+    local world = package.loaded['src.core.world']
+    local frontier = world and world.get('frontierEncounter')
     for i = 1, 30 do
         local x, y = p.x, p.y
         p.x, p.y = x + vx, y + vy
-        local frontier = package.loaded['src.core.world'].get('frontierEncounter')
         if frontier then
             p.x, p.y = frontier:constrain(p, p.x, p.y)
         elseif status and status.active then
@@ -73,9 +75,11 @@ end
 function Ability:triggerUltimate()
     if self.r > 0 or not self:available() then return false end
     local scale = 1 + math.max(0, percent(self.owner, 'ultimate_power_r')) / 100
-    self.r = 25
+    local sv = self.owner.survivorStats
+    self.r = 25 * (sv and sv.cooldown or 1)
     self.rDuration = self.r
-    self.field = {life = 5 * scale, duration = 5 * scale, radius = 180 * scale, age = 0}
+    local duration = 5 * scale * (sv and sv.duration or 1)
+    self.field = {life = duration, duration = duration, radius = 180 * scale * (sv and sv.area or 1), age = 0}
     self:restoreShield(1)
     return true
 end
@@ -116,7 +120,7 @@ function Ability:update(dt, ships)
         field.life = field.life - dt
         for _, ship in pairs(ships or {}) do
             if self:isHostile(ship) and (ship.x - p.x)^2 + (ship.y - p.y)^2 <= field.radius^2 then
-                ship:takeDamage(12 * elapsed, p)
+                ship:takeDamage(12 * elapsed * (p.survivorStats and p.survivorStats.might or 1), p)
                 local drag = math.exp(-2 * elapsed)
                 ship.dx, ship.dy = (ship.dx or 0) * drag, (ship.dy or 0) * drag
             end

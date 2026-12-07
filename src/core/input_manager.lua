@@ -75,6 +75,13 @@ function InputManager.keypressed(key)
         return
     end
 
+    local survivors = player and player.hordePilot
+    if survivors and key == 'tab' then
+        require('src.ui.run_menu').openEquipment()
+        return
+    end
+    -- Station entry, ecosystem loot and debug scenes have their own simulation.
+    if survivors and (key=='e' or key=='y' or key=='b' or key=='f2' or key=='f5') then return end
     local frontier=World.get('frontierEncounter')
     if frontier and frontier:keypressed(key) then return end
 
@@ -89,7 +96,7 @@ function InputManager.keypressed(key)
         local inspection = SalvageSites.getInspection()
         if not (inspection and inspection.inspecting) and MerchantUI.open(stateManager, World.get('runState'), player) then return end
     end
-    if not topState and not fullscreenShortcut and SalvageSites.keypressed(player, key) then return end
+    if not survivors and not topState and not fullscreenShortcut and SalvageSites.keypressed(player, key) then return end
     if stateManager and stateManager.blocksUnderlying and stateManager:blocksUnderlying() and not isSubLevel then
         -- Permitir solo atajos globales esenciales de ventana/pausa cuando una estación (StationScene) bloquea el Overworld
         if key == "escape" or key == "p" then
@@ -201,7 +208,7 @@ function InputManager.keypressed(key)
         end
     elseif slotNumber and slotNumber >= 1 and slotNumber <= 9 then
         if (love.keyboard.isDown("lctrl") or love.keyboard.isDown("rctrl")) and slotNumber == 1 then
-            if player and InventoryUI then InventoryUI:createTestInventory(player) end
+            if player and not survivors and InventoryUI then InventoryUI:createTestInventory(player) end
         elseif player and not player.isInEVA and player.weaponSystem then
             player.weaponSystem:switchToSlot(slotNumber)
         end
@@ -235,7 +242,7 @@ function InputManager.keypressed(key)
         if love.keyboard.isDown("lctrl") or love.keyboard.isDown("rctrl") then
             collectgarbage("collect")
             print("Garbage collected manually")
-        elseif player and player.isInEVA and player.evaPlayer and player.evaPlayer:getNearbyItem() then
+        elseif not survivors and player and player.isInEVA and player.evaPlayer and player.evaPlayer:getNearbyItem() then
             player.evaPlayer:attemptPickup()
         else
             if SeedSystem then
@@ -366,7 +373,7 @@ function InputManager.mousepressed(x, y, button)
         InventoryUI:mousepressed(x, y, button, player)
         return
     end
-    if (not stateManager or not stateManager:top()) and SalvageSites.mousepressed(player, x, y, button) then return end
+    if not (player and player.hordePilot) and (not stateManager or not stateManager:top()) and SalvageSites.mousepressed(player, x, y, button) then return end
 
     -- 3. Gameplay: Disparo (Botón Izquierdo) y Recarga Manual (Botón Central)
     if button == 1 and player and not player.isInEVA then

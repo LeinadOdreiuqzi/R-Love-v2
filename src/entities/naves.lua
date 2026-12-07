@@ -400,7 +400,7 @@ function Naves:new(x, y, shipType, options)
     
     -- EVA (Extra-Vehicular Activity) system
     player.isInEVA = false
-    player.evaPlayer = EVAPlayer:new(player.x, player.y, player)  -- Crear EVA player desde el inicio
+    player.evaPlayer = EVAPlayer:new(player.x, player.y, player, options and options.starterCargo)  -- Crear EVA player desde el inicio
     player.evaPlayer.stats = player.stats  -- Compartir stats
     player.evaKeyPressed = false  -- Para evitar activación múltiple
     player.sKeyPressed = false    -- Para detectar combinación S+E
@@ -426,7 +426,7 @@ function Naves:getSpeedModifiers()
     elseif type(speedMod) == "number" then
         speedMult = 1.0 + (speedMod > 1 and (speedMod / 100.0) or speedMod)
     end
-    return speedFlat, speedMult
+    return speedFlat, speedMult * (self.survivorStats and self.survivorStats.move or 1)
 end
 
 function Naves:getCruiseStats()
@@ -954,7 +954,9 @@ function Naves:update(dt)
     local PhaseSystem = require 'src.gameplay.phase_system'
     local sublevel = package.loaded['src.maps.systems.sublevel_manager']
     local frontier = World.get('frontierEncounter')
-    if frontier then
+    if self.hordePilot then
+        self.x, self.y = PhaseSystem.clampPlayerToCurrentPhase(newX, newY)
+    elseif frontier then
         self.x, self.y = frontier:constrain(self, newX, newY)
     elseif sublevel and sublevel.state.active then
         self.x, self.y = sublevel.constrainShipMovement(self, self.x, self.y, newX, newY)
@@ -996,7 +998,7 @@ function Naves:update(dt)
         self:emitPassivePulse(110, 9, {.65, .46, 1})
     end
     local fuelMultiplier = self.isBoostActive and abilities.afterburner_efficiency or 1
-    self.stats:update(dt, isMoving, fuelMultiplier)
+    self.stats:update(dt, isMoving and not self.hordePilot, fuelMultiplier)
     
     -- Actualizar proyectiles
     self:updateProjectiles(dt)
@@ -1267,8 +1269,23 @@ function Naves:takeDamage(damage, attacker, damageType)
         end
     end
 
+    local sv = self.survivorStats
+    if sv then
+        if self.stats.debug.invulnerable or damage <= 0 or (sv.immunityLeft or 0) > 0 then return false end
+        damage = math.max(math.min(1, damage), damage - sv.armor)
+        sv.immunityLeft = sv.immunity
+        if source and source ~= self and source.hordeKind and sv.thorns > 0 then
+            source:takeDamage(sv.thorns * sv.might, self)
+        end
+    end
     local shieldBefore = self.stats.shield.currentShield
     local died = self.stats:takeDamage(damage)
+    if died and sv and sv.revival > 0 then
+        sv.revival = sv.revival - 1
+        self.stats:heal(self.stats.health.maxHealth * .5)
+        sv.immunityLeft = 2 + sv.immunity
+        died = false
+    end
     if shieldBefore > 0 and self.stats.shield.currentShield <= 0
         and (self.abilities or {}).shield_break_shockwave then
         self:emitPassivePulse(145, 14, {.3, .85, 1})

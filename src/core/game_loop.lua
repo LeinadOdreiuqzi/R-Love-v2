@@ -19,6 +19,7 @@ local FullscreenManager = require 'src.utils.fullscreen_manager'
 local DebugRenderer = require 'src.utils.debug_renderer'
 local WorldItems = require 'src.item_systems.world_items'
 local AudioManager = require 'src.audio.audio_manager'
+local HordeHUD = require 'src.ui.horde_hud'
 local SalvageSites = require 'src.gameplay.salvage_sites'
 
 local _lastLoggedError = nil
@@ -80,6 +81,7 @@ function GameLoop.update(dt)
 
     local player = World.get('player')
     local gameDirector = World.get('director')
+    local hordes = runState and runState.modeId == 'hordes' and gameDirector
     local physMgr = World.get('physics')
     local camera = World.get('camera')
 
@@ -100,6 +102,11 @@ function GameLoop.update(dt)
         local frontier=World.get('frontierEncounter')
         if gameDirector and not frontier then gameDirector:update(physics.fixed_dt) end
 
+        if hordes and (hordes.choices or hordes.victory or runState.defeat) then
+            physics.accumulator = 0
+            World.set('interpolationAlpha', 1)
+            return
+        end
         if physMgr then physMgr:update(physics.fixed_dt) end
 
         if player and type(player.update) == "function" then
@@ -107,7 +114,7 @@ function GameLoop.update(dt)
             local ok, err = pcall(function() player:update(physics.fixed_dt) end)
             if not ok then logProtectedCallError("player:update", err) end
             
-            if gameDirector and player.isBoostActive ~= nil then
+            if gameDirector and gameDirector.setPlayerBoosting and player.isBoostActive ~= nil then
                 gameDirector:setPlayerBoosting(player.isBoostActive)
             end
         end
@@ -127,7 +134,7 @@ function GameLoop.update(dt)
             end
         end
 
-        if WorldItems and WorldItems.update then
+        if not hordes and WorldItems and WorldItems.update then
             WorldItems.update(physics.fixed_dt)
         end
 
@@ -142,7 +149,7 @@ function GameLoop.update(dt)
     -- 4. ACTUALIZACIONES VISUALES (Tasa Variable)
     local interpolationAlpha = physics.accumulator / physics.fixed_dt
     World.set('interpolationAlpha', interpolationAlpha)
-    SalvageSites.update(runState, player, Map, dt)
+    if not hordes then SalvageSites.update(runState, player, Map, dt) end
 
     DebugRenderer.updateAdvancedStats(dt)
     
@@ -239,7 +246,10 @@ function GameLoop.draw()
     end
 
     local run = World.get('runState')
-    local mineralLight, dust = MerchantUI.world(run, player, camera, true)
+    local hordes = run and run.modeId == 'hordes' and World.getDirector()
+    local mineralLight, dust
+    if hordes then HordeHUD.drawWorld(hordes,camera)
+    else mineralLight,dust = MerchantUI.world(run,player,camera,true) end
     -- 2. Dibujar entidad del jugador principal
     if player then player:draw(inspection, nil, mineralLight) end
     if dust then MerchantUI.foreground(dust) end
@@ -252,10 +262,10 @@ function GameLoop.draw()
         end
     end
     
-    if WorldItems and WorldItems.draw then
+    if not hordes and WorldItems and WorldItems.draw then
         WorldItems.draw(camera, playerX, playerY)
     end
-    SalvageSites.draw()
+    if not hordes then SalvageSites.draw() end
     local frontier=World.get('frontierEncounter')
     if frontier then frontier:draw() end
     
@@ -271,12 +281,16 @@ function GameLoop.draw()
         if pause.isOpen() then pause.draw() end
         return
     end
-    if state.showHUD then HUD.draw(inventoryOpen) end
+    if hordes and state.showHUD then
+        HUD.drawPlayerHUD()
+        require('src.ui.weapon_hud'):draw(player,false)
+        HordeHUD.draw(hordes)
+    elseif state.showHUD then HUD.draw(inventoryOpen) end
     if blurInventory then Backdrop.finish() end
-    if state.showHUD and not inventoryOpen and not lootOpen and not encounter then
+    if not hordes and state.showHUD and not inventoryOpen and not lootOpen and not encounter then
         MerchantUI.hud(run, player, camera)
     end
-    if not inventoryOpen then SalvageSites.drawHUD(player, camera) end
+    if not hordes and not inventoryOpen then SalvageSites.drawHUD(player, camera) end
     local director = World.get('director')
     if state.showHUD and not inventoryOpen and director and director.convoy and player and camera then
         if not frontier then director.convoy:drawHUD(player, camera) end

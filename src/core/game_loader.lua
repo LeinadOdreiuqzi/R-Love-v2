@@ -16,6 +16,7 @@ local SeedSystem = require 'src.utils.seed_system'
 local LoadingScreen = require 'src.ui.loading_screen'
 local GameState = require 'src.core.game_state'
 local RunState = require 'src.gameplay.run_state'
+local HordeDirector = require 'src.gameplay.horde_director'
 local GameDirector = require 'src.gameplay.game_director'
 local PhysicsManager = require 'src.physics.physics_manager'
 local InventoryManager = require 'src.core.inventory_manager'
@@ -28,6 +29,7 @@ local function loadWorld(updateProgress)
     local state = GameState.state
     local loadSteps = {}
     local currentStep = 1
+    local startCX, startCY, playerX, playerY = 0, 0, 0, 0
     
     table.insert(loadSteps, function()
         updateProgress("init", "Setting up game systems...")
@@ -73,7 +75,12 @@ local function loadWorld(updateProgress)
     
     table.insert(loadSteps, function()
         updateProgress("biomes", "Locating the starting biome...")
-        BiomeSystem.getBiomeForChunk(0, 0)
+        if state.modeId == "hordes" then
+            startCX,startCY = HordeDirector.startSector()
+            local stride = require('src.gameplay.phase_system').config.chunkAlignment.chunkStride
+            playerX,playerY = (startCX+.5)*stride, (startCY+.5)*stride
+        end
+        BiomeSystem.getBiomeForChunk(startCX, startCY)
         return true
     end)
     
@@ -81,6 +88,7 @@ local function loadWorld(updateProgress)
         updateProgress("coordinates", "Setting up infinite coordinate system...")
         local cam = assert(Camera:new(), "Failed to initialize camera")
         
+        cam:setPosition(playerX,playerY)
         World.set('camera', cam)
         cam:updateScreenDimensions()
         return true
@@ -88,8 +96,8 @@ local function loadWorld(updateProgress)
     
     table.insert(loadSteps, function()
         updateProgress("chunks", "Initializing chunk management...")
-        for y = -1, 1 do
-            for x = -1, 1 do Map.getChunkNonBlocking(x, y) end
+        for y = startCY-1, startCY+1 do
+            for x = startCX-1, startCX+1 do Map.getChunkNonBlocking(x, y) end
         end
     end)
 
@@ -98,7 +106,7 @@ local function loadWorld(updateProgress)
 
     addPreload("renderer", "Preparing merchant ship...", .95, require('src.rendering.ships.merchant_art').preload)
 
-    -- The player starts at a chunk boundary. Wait for its immediate neighbours.
+    -- Warm the selected sector and its neighbours before enabling pilot input.
     table.insert(loadSteps, coroutine.wrap(function()
         local ready = 0
         local deadline = love.timer.getTime() + 0.002
@@ -112,8 +120,8 @@ local function loadWorld(updateProgress)
             updateProgress("initial_chunks", string.format("Starting sectors ready: %d / 9", ready), ready / 9)
             ChunkManager.processLoadQueue(nil, 0.003, checkpoint)
             ready = 0
-            for y = -1, 1 do
-                for x = -1, 1 do
+            for y = startCY-1, startCY+1 do
+                for x = startCX-1, startCX+1 do
                     assert(ChunkManager.isChunkInCurrentPhase(x, y), "Starting sector outside active map")
                     local chunk = Map.getChunkNonBlocking(x, y)
                     if chunk and chunk.status == "complete" then ready = ready + 1 end
@@ -130,18 +138,22 @@ local function loadWorld(updateProgress)
         if Naves.clearAllShips then
             Naves.clearAllShips()
         end
-        local playerX, playerY = 0, 0
         local player = Naves:new(playerX, playerY, "EXPLORER", {
-            debugStarterSprite = DEBUG_STARTER_SPRITE
+            debugStarterSprite = DEBUG_STARTER_SPRITE, starterCargo = state.modeId ~= "hordes"
         })
         player.isPiloted = true
         player.isAbandoned = false
-        local repairKit = require('src.item_systems.item_system'):getItem('repair_kit')
-        if repairKit then player.inventory:addItemToCompartment('ship', repairKit, 1) end
         
         World.set('player', player)
         World.addEntity(player)
         
+        if state.modeId == "hordes" then
+            player:resolveAsteroidCollisions(0)
+            player:savePreviousState()
+            return true
+        end
+        local repairKit = require('src.item_systems.item_system'):getItem('repair_kit')
+        if repairKit then player.inventory:addItemToCompartment('ship', repairKit, 1) end
         local fighterShip = Naves:new(playerX + 500, playerY, "FIGHTER")
         fighterShip.isPiloted = false
         fighterShip.isAbandoned = true
@@ -165,8 +177,8 @@ local function loadWorld(updateProgress)
     table.insert(loadSteps, function()
         updateProgress("game_systems", "Initializing game systems...")
         
-        local runState = RunState:new({ seed = state.currentSeed })
-        local gameDirector = GameDirector:new(runState)
+        local runState = RunState:new({ seed = state.currentSeed, modeId = state.modeId })
+        local gameDirector = runState.modeId == "hordes" and HordeDirector.new(runState, World.getPlayer(), state.survivorSeal) or GameDirector:new(runState)
         local physMgr = PhysicsManager:new()
         
         AudioManager.init()
@@ -279,24 +291,20 @@ function GameLoader.changeSeedWithLoading(newSeed)
     
     print("Passive effects and items cleared for seed change")
     
-    LoadingScreen.start(loadWorld, function()
-        print("New world generated with seed: " .. newSeed)
-        local runState = World.get('runState')
-        local gameDirector = World.get('director')
-        if runState and runState.reset then
-            runState:reset(newSeed)
-        else
-            runState = RunState:new({ seed = newSeed })
-            World.set('runState', runState)
-        end
-        if gameDirector and gameDirector.reset then
-            gameDirector:reset()
-            if gameDirector.setRunState then gameDirector:setRunState(runState) end
-        else
-            gameDirector = GameDirector:new(runState)
-            World.set('director', gameDirector)
-        end
-    end)
+    GameState.physics.accumulator = 0
+    GameLoader.startLoading()
+end
+
+function GameLoader.startMode(modeId, sealed)
+    assert(modeId == "exploration" or modeId == "hordes")
+    local state = GameState.state
+    state.modeId = modeId
+    state.survivorSeal = modeId == "hordes" and sealed or nil
+    if state.loaded then
+        GameLoader.changeSeedWithLoading(SeedSystem.generate())
+    else
+        GameLoader.startLoading()
+    end
 end
 
 function GameLoader.changeSeed(newSeed)

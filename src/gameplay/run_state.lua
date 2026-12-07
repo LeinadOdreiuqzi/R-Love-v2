@@ -17,6 +17,7 @@ end
 
 function RunState:new(opts)
     local o = {
+        modeId = opts and opts.modeId or "exploration",
         seed = opts and opts.seed or 0,
         started = true,
         time = 0,                -- tiempo total de la run en segundos
@@ -240,6 +241,7 @@ end
 -- Serialización simple (extendida)
 function RunState:serialize()
     return {
+        modeId = self.modeId,
         version = self.version or RunState.__version,
         seed = self.seed,
         time = self.time,
@@ -266,6 +268,7 @@ end
 
 function RunState:deserialize(data)
     if type(data) ~= 'table' then return end
+    self.modeId = data.modeId or "exploration"
     self.version = data.version or RunState.__version
     self.seed = data.seed or self.seed
     self.time = data.time or 0

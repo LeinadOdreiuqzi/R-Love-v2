@@ -238,7 +238,10 @@ local function rowsForView()
         add("resume", "Reanudar")
         add("options", "Opciones")
         local locked = World.get('frontierEncounter')
-        add("sublevels", "Submundos", locked and "Combate activo", nil, nil, locked)
+        add("modes", "Selector de modos", "Elegir inicia una partida nueva")
+        if not (World.getPlayer() and World.getPlayer().hordePilot) then
+            add("sublevels", "Submundos", locked and "Combate activo", nil, nil, locked)
+        end
         add("audio_debug", "Depuración de audio")
         add("quit", "Salir del juego")
     elseif state.view == "options" then
@@ -278,6 +281,9 @@ local function activate(row)
     if not row or row.disabled then return end
     local id = row.id
     if id == "resume" then PauseMenu.close()
+    elseif id == "modes" then
+        PauseMenu.close()
+        require("src.ui.run_menu").openSelector(true)
     elseif id == "quit" then love.event.quit()
     elseif id == "back" then PauseMenu.handleEscape()
     elseif id == "world" then

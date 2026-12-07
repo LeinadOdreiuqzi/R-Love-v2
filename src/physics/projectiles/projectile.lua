@@ -71,6 +71,11 @@ function Projectile.new(world, x, y, angle, speed, config)
         self.config.size = (self.config.size or 1.0) * config.scaleMultiplier
         self.scaleMultiplier = config.scaleMultiplier
     end
+    if config.areaMultiplier then
+        self.config.radius = math.max(3,self.config.radius or self.config.size or 1) * config.areaMultiplier
+        self.config.size = (self.config.size or 1) * config.areaMultiplier
+        self.scaleMultiplier = (self.scaleMultiplier or 1) * config.areaMultiplier
+    end
     self.hardpointOrigin = config and config.hardpointOrigin or "NOSE_CENTER"
     self.hardpointLevel = config and config.hardpointLevel or 1
     self.overcharged = not not (config and config.overcharged)
@@ -79,6 +84,8 @@ function Projectile.new(world, x, y, angle, speed, config)
     self.lifetime = self.config.lifetime or PhysicsConfig.PROJECTILE_LIFETIME.DEFAULT
     self.age = 0
     self.max_distance = self.config.max_distance or math.huge
+    self.lifetime = self.lifetime * (config.durationMultiplier or 1)
+    self.max_distance = self.max_distance * (config.durationMultiplier or 1)
     self.distance_traveled = 0
     
     -- Propiedades de daño y efectos
@@ -97,6 +104,8 @@ function Projectile.new(world, x, y, angle, speed, config)
     self.penetration = self.config.penetration or false
     self.bouncesRemaining = tonumber(self.config.bounces) or 0
     self.homingStrength = tonumber(self.config.homingStrength) or 0
+    self.homingTarget = self.config.initialTarget
+    self.config.initialTarget = nil
     self.isBoomerang = not not self.config.isBoomerang
     self.chainArc = tonumber(self.config.chainArc) or 0
     self.knockbackForce = tonumber(self.config.knockbackForce) or 0
@@ -236,6 +245,32 @@ function Projectile:setupCallbacks()
     -- pero aquí se pueden definir comportamientos específicos
 end
 
+local function liveHordeTarget(shot,ship)
+    return ship.hordeKind and not ship.isDestroyed and not ship.isAbandoned
+        and ship.combatContext==shot.owner.combatContext and ship.stats.health.currentHealth>0
+        and not shot.hitTargets[ship]
+end
+
+function Projectile:findHomingTarget(ships)
+    local seeker=self.config.survivorSeeker
+    local locked=self.homingTarget
+    if locked and ((locked.site and locked.hp>0) or liveHordeTarget(self,locked)) then
+        local distance=(locked.x-self.x)^2+(locked.y-self.y)^2
+        if distance<=self.max_distance^2 then return locked end
+    end
+    local best,bestDistance=nil,seeker and 560^2 or 460^2
+    local context=self.owner and self.owner.combatContext
+    for _,ship in ipairs(ships) do
+        if ship~=self.owner and ship.combatContext==context and not ship.isAbandoned and ship.x and ship.y
+            and (not seeker or liveHordeTarget(self,ship)) then
+            local distance=(ship.x-self.x)^2+(ship.y-self.y)^2
+            if distance<bestDistance then best,bestDistance=ship,distance end
+        end
+    end
+    if seeker then self.homingTarget=best end
+    return best
+end
+
 --[[
     Actualiza el proyectil
     @param dt: tiempo delta
@@ -289,21 +324,7 @@ function Projectile:update(dt)
             return
         end
     elseif self.homingStrength and self.homingStrength > 0 and Naves and Naves.getAllShips then
-        local ships = Naves.getAllShips()
-        local ownerCtx = self.owner and self.owner.combatContext
-        local bestShip, bestDistSq = nil, 460 * 460
-        for i = 1, #ships do
-            local s = ships[i]
-            if s and s ~= self.owner and s.combatContext == ownerCtx and not s.isAbandoned and s.x and s.y then
-                local dx = s.x - self.x
-                local dy = s.y - self.y
-                local dSq = dx * dx + dy * dy
-                if dSq < bestDistSq then
-                    bestDistSq = dSq
-                    bestShip = s
-                end
-            end
-        end
+        local bestShip = self:findHomingTarget(Naves.getAllShips())
         if bestShip then
             local targetAngle = math.atan2(bestShip.y - self.y, bestShip.x - self.x)
             local diff = targetAngle - (self.angle or 0)
@@ -415,6 +436,7 @@ end
 function Projectile.spawnSecondary(source, x, y, angle, damageScale)
     local cfg = {}
     for key, value in pairs(source.config) do cfg[key] = value end
+    cfg.areaMultiplier = nil -- The inherited hit radius and size already include area.
     cfg.damage, cfg.speedMultiplier = source.launchDamage * damageScale, 1
     cfg.anchorDistance, cfg.returnDistance, cfg.prismCharge = nil, nil, nil
     cfg.explosion_radius, cfg.graviticPull, cfg.chainArc, cfg.homingStrength = 0, 0, 0, 0
@@ -587,6 +609,21 @@ function Projectile:checkSpatialCollisions()
                         return
                     end
                 end
+            end
+        end
+    end
+
+    if self.owner and self.owner.hordePilot and World then
+        local supplies = World.getDirector().supplies
+        for i,beacon in ipairs(supplies.beacons) do
+            local distance, hitX, hitY = distSqPointToSegment(beacon.x,beacon.y,x1,y1,px,py)
+            if distance <= (15+projRadius)^2 then
+                supplies:damage(i,self.damage,self.owner.survivorStats.luck)
+                self.x,self.y=hitX,hitY
+                if self.body then self.body:setPosition(hitX,hitY) end
+                ProjectileVFX.impact(self,hitX,hitY)
+                self:destroy('supply_beacon')
+                return
             end
         end
     end

@@ -49,7 +49,7 @@ local EVA_ITEMS = {
 }
 
 -- Constructor del inventario EVA (wrapper del compartimento 'eva')
-function EVAInventorySystem:new(inventorySystem)
+function EVAInventorySystem:new(inventorySystem, starterCargo)
     local inventory = {}
     setmetatable(inventory, self)
     self.__index = self
@@ -81,7 +81,7 @@ function EVAInventorySystem:new(inventorySystem)
     end
 
     -- Agregar items iniciales de EVA (se colocan en el compartimento si existe)
-    inventory:addInitialItems()
+    if starterCargo ~= false then inventory:addInitialItems() end
 
     return inventory
 end

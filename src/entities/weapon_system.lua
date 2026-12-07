@@ -44,7 +44,7 @@ local PROJECTILE_TYPES = {
     -- Agregar más tipos según se necesiten
 }
 
-function WeaponSystem:new(player)
+function WeaponSystem:new(player, auxiliaryWeapon)
     local weaponSystem = {}
     setmetatable(weaponSystem, self)
     self.__index = self
@@ -84,7 +84,15 @@ function WeaponSystem:new(player)
     weaponSystem.scrollState = 0
     
     -- Equipar arma por defecto en slot 1
-    weaponSystem:equipDefaultWeapon()
+    if auxiliaryWeapon then
+        weaponSystem.isAuxiliary = true
+        weaponSystem.simTime = 0
+        weaponSystem.lastShotTime = -math.huge
+        weaponSystem.currentWeapon = auxiliaryWeapon
+        weaponSystem.ammunition[auxiliaryWeapon.id] = auxiliaryWeapon.maxAmmo
+    else
+        weaponSystem:equipDefaultWeapon()
+    end
     
     return weaponSystem
 end
@@ -386,7 +394,7 @@ function WeaponSystem:getEffectiveFireRate(weapon)
         fireRate = fireRate * (1.0 + (fireRateMod > 1 and (fireRateMod / 100.0) or fireRateMod))
     end
     if self.player.abilitySystem and self.player.abilitySystem.overclock > 0 then fireRate = fireRate * 1.3 end
-    return math.max(.05, fireRate)
+    return math.max(.05, fireRate) / (self.player.survivorStats and self.player.survivorStats.cooldown or 1)
 end
 
 local function getBaseDamageRange(weapon)
@@ -414,7 +422,7 @@ function WeaponSystem:getEffectiveDamage(weapon, damage)
     end
 
     local synergy = weapon.synergyMods
-    return effectiveDamage * (synergy and synergy.damageMult or 1)
+    return effectiveDamage * (synergy and synergy.damageMult or 1) * (self.player.survivorStats and self.player.survivorStats.might or 1)
 end
 
 function WeaponSystem:getEffectiveDamageRange(weapon)
@@ -435,7 +443,7 @@ function WeaponSystem:canShoot()
     end
     
     -- Verificar rate of fire (incluyendo modificador pasivo fire_rate)
-    local currentTime = love.timer.getTime()
+    local currentTime = self.simTime or love.timer.getTime()
     local timeSinceLastShot = currentTime - self.lastShotTime
     local shotInterval = 1 / self:getEffectiveFireRate(self.currentWeapon)
 
@@ -466,7 +474,7 @@ function WeaponSystem:canShoot()
 end
 
 -- Disparar arma actual
-function WeaponSystem:shoot(mouseX, mouseY, isWorldCoords)
+function WeaponSystem:shoot(mouseX, mouseY, isWorldCoords, target)
     if not self:canShoot() then
         return false
     end
@@ -530,6 +538,7 @@ function WeaponSystem:shoot(mouseX, mouseY, isWorldCoords)
 
     -- Crear proyectiles desde los Hardpoints Físicos activos (Niveles 1 a 4 estilo Heavy Weapon)
     local weaponId = self.currentWeapon.id
+    local seeker = self.currentWeapon.survivorSeeker
     local projectileType = self.currentWeapon.projectileArchetype or PROJECTILE_TYPES[weaponId] or "basic_red_projectile"
     local ProjectileClass = require('src.physics.projectiles.types.' .. projectileType)
     local emitters, hpLevel = self:getActiveHardpointEmitters(self.currentWeapon)
@@ -597,7 +606,14 @@ function WeaponSystem:shoot(mouseX, mouseY, isWorldCoords)
         local expBonus = synergyMods.explosionRadiusBonus or 0
         local effectiveExpRadius = (expBonus > 2.0) and (baseExpRadius + expBonus) or (baseExpRadius * (1.0 + expBonus))
 
+        local sv = self.player.survivorStats
         local emitterCustomConfig = {
+            survivorSeeker = seeker,
+            initialTarget = seeker and target,
+            speed = seeker and 820 or nil,
+            fragmentation_distance = seeker and math.huge or nil,
+            durationMultiplier = sv and sv.duration,
+            areaMultiplier = sv and sv.area,
             owner = self.player,
             weaponId = weaponId,
             visualMods = {
@@ -605,7 +621,7 @@ function WeaponSystem:shoot(mouseX, mouseY, isWorldCoords)
                 prism = not not triggerPrismSplit,
                 reinforced = not not synergyMods.forcePenetration,
                 thermal = synergyMods.statusEffect == 'burn',
-                homing = (synergyMods.homingBonus or 0) > 0
+                homing = seeker or (synergyMods.homingBonus or 0) > 0
             },
             damage = effectiveDamage * (emitter.damageScale or 1.0),
             prismCharge = prismCharge,
@@ -616,7 +632,7 @@ function WeaponSystem:shoot(mouseX, mouseY, isWorldCoords)
             graviticRadius = pattern == 'seed' and effectiveExpRadius or nil,
             hardpointOrigin = emitter.name,
             hardpointLevel = hpLevel,
-            speedMultiplier = (emitter.speedMult or 1.0) * totalSpeedMult,
+            speedMultiplier = (emitter.speedMult or 1.0) * totalSpeedMult * (sv and sv.speed or 1),
             scaleMultiplier = (emitter.scaleMult or 1) * (patternSpec and patternSpec.scaleMultiplier or 1),
             overcharged = emitter.overcharged or false,
             penetration = (not pattern and emitter.overcharged) or self.currentWeapon.penetration or synergyMods.forcePenetration or false,
@@ -625,7 +641,7 @@ function WeaponSystem:shoot(mouseX, mouseY, isWorldCoords)
             isBoomerang = self.currentWeapon.isBoomerang or false,
             clusterCount = self.currentWeapon.clusterCount or 0,
             chainArc = chainArcCount,
-            explosion_radius = effectiveExpRadius,
+            explosion_radius = effectiveExpRadius * (sv and sv.area or 1),
             knockbackForce = self.currentWeapon.knockbackForce or 0,
             graviticPull = self.currentWeapon.graviticPull or 0,
             statusEffect = self.currentWeapon.statusEffect or synergyMods.statusEffect or (synergyMods.addCryoSlow and "cryo_slow") or nil,
@@ -652,14 +668,28 @@ function WeaponSystem:shoot(mouseX, mouseY, isWorldCoords)
         if #emitters > 1 and basePelletCount >= 5 then
             basePelletCount = math.max(3, basePelletCount - 1)
         end
+        basePelletCount = basePelletCount + (sv and sv.amount or 0)
         local spreadAngle = tonumber((patternSpec or self.currentWeapon).spreadAngle) or ((basePelletCount > 1) and (math.pi / 6) or 0.0)
 
         if pattern == "fan" then spreadAngle = spreadAngle * (1 - (hpLevel - 1) * .055) end
         if basePelletCount > 1 then
+            local split = sv and (sv.amount or 0) > 0
+            local aimAngle = emitterAngle
+            if split and (spawnX ~= worldMouseX or spawnY ~= worldMouseY) then
+                aimAngle = math.atan2(worldMouseY - spawnY, worldMouseX - spawnX)
+            end
             for i = 1, basePelletCount do
-                local spreadOffset = (i - (basePelletCount + 1) / 2) / math.max(1, basePelletCount - 1)
-                local jitter = (spreadAngle > 0.2) and ((math.random() - 0.5) * 0.06) or 0
-                local pelletAngle = emitterAngle + spreadOffset * spreadAngle + jitter
+                local pelletAngle
+                if split then
+                    -- Preserve the cursor shot; the unpaired side alternates each volley.
+                    local pair = math.floor(i / 2)
+                    local side = (i + self.shotCounter) % 2 == 0 and 1 or -1
+                    pelletAngle = aimAngle + side * pair * spreadAngle / (2 * math.floor(basePelletCount / 2))
+                else
+                    local spreadOffset = (i - (basePelletCount + 1) / 2) / (basePelletCount - 1)
+                    local jitter = (spreadAngle > 0.2) and ((math.random() - 0.5) * 0.06) or 0
+                    pelletAngle = emitterAngle + spreadOffset * spreadAngle + jitter
+                end
                 local projectile = ProjectileClass.new(box2dWorld, spawnX, spawnY, pelletAngle, nil, emitterCustomConfig)
                 if projectile then
                     if physMgr and physMgr.addProjectile then
@@ -711,7 +741,7 @@ function WeaponSystem:shoot(mouseX, mouseY, isWorldCoords)
         self.muzzleFlash.timer = 0
 
         -- Aplicar micro-retroceso físico diegético (kickback) según calibre y número de emisores
-        if self.player and not self.player.hyperTravelEnabled then
+        if self.player and not self.isAuxiliary and not self.player.hyperTravelEnabled then
             local baseKick = (weaponId == "heavy_plasma_cannon" or weaponId == "energy_shotgun") and 1.45 or 0.55
             local kickScale = baseKick * (0.75 + 0.25 * #emitters)
             if self.player.isAI and not self.player.isPiloted then
@@ -721,9 +751,9 @@ function WeaponSystem:shoot(mouseX, mouseY, isWorldCoords)
             self.player.dy = (self.player.dy or 0) - dy * kickScale
         end
         -- Actualizar tiempo del último disparo
-        self.lastShotTime = love.timer.getTime()
+        self.lastShotTime = self.simTime or love.timer.getTime()
         if self.player then
-            self.player._lastShotTimestamp = self.lastShotTime
+            self.player._lastShotTimestamp = love.timer.getTime()
         end
         
         -- Audio de disparo según tipo de arma (con atenuación espacial para naves del ecosistema)
@@ -828,7 +858,8 @@ end
 -- Actualizar sistema de armas
 function WeaponSystem:update(dt)
     -- Sincronizar currentWeapon por si ocurrió una evolución en el slot activo
-    if self.player and self.player.inventory then
+    if self.simTime then self.simTime = self.simTime + dt end
+    if not self.isAuxiliary and self.player and self.player.inventory then
         local activeEntry = self.player.inventory:getWeaponInSlot(self.currentSlot)
         if activeEntry and activeEntry.data and activeEntry.data ~= self.currentWeapon then
             self.currentWeapon = activeEntry.data
@@ -884,6 +915,8 @@ function WeaponSystem:update(dt)
             -- Recarga completada
         end
     end
+
+    if self.isAuxiliary then return end
 
     -- Pasiva: Funda de Recarga Inercial (holster_auto_reload) — recarga armas guardadas tras 2.5s
     if self.player and self.player.abilities and self.player.abilities.holster_auto_reload and self.player.inventory then
